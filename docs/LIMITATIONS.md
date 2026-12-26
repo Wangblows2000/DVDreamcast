@@ -35,9 +35,9 @@ The report lists the approximations that apply to your disc.
 
   | Pictures per second | 4:3 | 16:9 |
   |---|---|---|
-  | 24 (NTSC film) | 512x384, 2400 kbit/s | 512x288, about 3600 kbit/s |
-  | 25 (PAL) | 512x384, 2200 kbit/s | 512x288, about 3600 kbit/s |
-  | 30 (NTSC video) | 448x336, 3000 kbit/s | 512x288, 3000 kbit/s |
+  | 24 (NTSC film) | 512x384, 2300 kbit/s | 512x288, 3400 kbit/s |
+  | 25 (PAL) | 512x384, 2200 kbit/s | 512x288, 3400 kbit/s |
+  | 30 (NTSC video) | 448x336, 2200 kbit/s | 448x256, 3000 kbit/s |
 
   These limits come from an emulator with a timing model, not from a console. Several sound tracks lower them a little.
   A size or bit rate that you set yourself is reduced to them.

@@ -1,4 +1,4 @@
-"""IP.BIN (the 16 boot sectors), from the BSD-licensed KallistiOS makeip template (data/licenses/)."""
+"""IP.BIN (the 16 boot sectors), from the KallistiOS makeip template; only its part from 0x6000 is BSD-licensed, see LICENSE."""
 from __future__ import annotations
 import binascii, struct
 from pathlib import Path

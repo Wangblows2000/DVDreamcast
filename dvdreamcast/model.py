@@ -284,6 +284,9 @@ def _load(cls, d):
         kw = {k: _conv(hints[k], v) for k, v in d.items() if k in known}
     except (TypeError, AttributeError, StopIteration) as e:
         raise ProjectError(f"{cls.__name__}: {e}") from e
+    for k, v in kw.items():
+        if v is None and dataclasses.is_dataclass(hints[k]):
+            raise ProjectError(f"{cls.__name__}: {k} is empty")
     rest = {k: v for k, v in d.items() if k not in known}
     obj = cls(**kw)
     if rest and "extra" in known:

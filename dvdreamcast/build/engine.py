@@ -601,7 +601,7 @@ class _Build:
         if self.b.video_kbps and kbps != list(pl.kbps):
             res.modified.append(f"The chosen picture bitrate of {self.b.video_kbps} kbit/s did not fit; "
                                 f"{min(kbps)} to {max(kbps)} kbit/s was used.")
-        real = replace(pl, discs=discs, used=self.used, kbps=list(pl.kbps) if self.b.video_kbps else kbps)
+        real = replace(pl, discs=discs, used=self.used, parts=[[(0, 0, d) for *_, d in j.parts] for j in self.jobs], kbps=list(pl.kbps) if self.b.video_kbps else kbps)
         res.estimate.compromises = plan.sentences(p, items, real) + plan.method_sentences(p, items)
 
         sound()                                  # again only for titles that were split: every part begins its own block grid
