@@ -1,0 +1,11 @@
+__pycache__/
+*.o
+*.elf
+.venv/
+build-*/
+out/
+*.iso
+*.gdi
+*.cdi
+.pytest_cache/
+dist/
