@@ -12,3 +12,20 @@
 - Full test disc as GDI: 820 s build on a busy 8-core PC, 428 MB. Emulator (HLE BIOS, full framebuffer emulation): menus, all five
   chapters, audio and subtitle switch, end of film back to the menu.
 - Rule: all emulator runs use the HLE BIOS and full framebuffer emulation; tools/emu.py refuses anything else.
+
+### Full-length results at the end of the day
+| Disc | Content | Picture | Checks |
+|---|---|---|---|
+| nanacast GDI (maximum quality) | 467 MB, image filled to the full disc | 512x384, 1822 kbit/s | 22 of 22 |
+| nanacast CDI | 467 MB, filled to 80 minutes | 512x384, 1822 kbit/s | 22 of 22 |
+| bonusdisc CDI (7 titles, 60 menus, 3.86 GB DVD) | 666 MB, filled to 80 minutes, 40 min on a busy PC | 448x336 / 448x256, 342 to 1170 kbit/s | 292 of 292 |
+
+- The nanacast GDI ran from the menu to the end of the film without a break in the emulator (HLE BIOS, full framebuffer emulation):
+  35,461 pictures shown, 0 late, 0 dropped, 0 sound gaps, then back to the menu. That was with the player before the compact controls.
+- After that the three images got the last player and the disc title "<ISO name> DVDreamcast"; the converted media were not touched.
+- 6.12 GB DVD (1:58, made for the test): planned as one GDI, 98.9 % full, 496x368, 483 kbit/s with everything kept, 742 kbit/s at 512x384
+  with one audio track less. The full build was stopped for lack of time (picture pass 1 of 2). A piece of 2:40 with the same settings
+  reached 494 of 494 kbit/s and played with 0 late or dropped pictures. A complete two-hour image has not been built.
+- Volume: the menu's tone measured 1.50 times as loud at 150 % as at 100 %, silent at 0 %.
+- Open: a title's audio tracks are converted one after the other; doing it in parallel would shorten builds.
+- Not tested: a real console, a drive emulator, a burned CD-R, a set of several discs from a real DVD, live-action film.
