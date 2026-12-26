@@ -185,7 +185,7 @@ def targets(project, discs: int) -> list[Path]:
     """The image files a build with this many discs writes (the naming of build.engine.images)."""
     from dvdreamcast.image.gdi import safe_stem
     out = Path(project.build.output_dir or ".").resolve()
-    name = project.build.output_name or project.name or "DVDreamcast"
+    name = project.build.output_name or project.disc_title()
     found = []
     for d in range(1, discs + 1):
         stem = safe_stem(name + (f" (disc {d} of {discs})" if discs > 1 else ""))

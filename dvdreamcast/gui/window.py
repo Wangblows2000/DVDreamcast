@@ -172,7 +172,7 @@ class MainWindow(QMainWindow):
             o.output_dir = self.settings["output_dir"] or str(
                 (src.parent if src.parent.is_dir() else Path.home()) / "Dreamcast discs")
         if not o.output_name:
-            o.output_name = project.name or Path(project.source.path).stem
+            o.output_name = project.disc_title()
         if not path:
             from dvdreamcast.report import safe_name
             self.project_path = self.settings.path.parent / "projects" / \

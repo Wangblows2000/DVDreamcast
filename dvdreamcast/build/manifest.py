@@ -282,7 +282,7 @@ def compile_project(project: Project, titles: list[TitleFacts], menus: list[Menu
         tab["nodes"].append(NODE.pack({"stop": STOP, "menu": MENU_NODE, "play": PLAY, "resume": RESUME}[n.type],
                                       -1 if n.set_audio is None or n.set_audio < 0 else n.set_audio, sub, 0, a, b, c, ref(n.next),
                                       ref(n.menu_node), ft))
-    title_str = S(project.name)
+    title_str = S(project.disc_title())
     out, tables = bytearray(HEADER.size), []
     for name in TABLES:
         out.extend(bytes(-len(out) % 4))

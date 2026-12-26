@@ -84,7 +84,7 @@ def facts(p):
 def test_manifest_values(fix):
     d, p = fix
     m = manifest.parse((d / "PROJECT.DCM").read_bytes())
-    assert manifest.string(m, m["title_str"]) == "DVDreamcast test disc" and m["flags"] == manifest.SOURCE_PAL
+    assert manifest.string(m, m["title_str"]) == p.disc_title() and m["flags"] == manifest.SOURCE_PAL
     assert [manifest.string(m, t[1]) for t in m["audio"]] == ["English", "Deutsch"] * 2 and m["audio"][1][0] == b"de\0\0"
     assert m["nodes"][3][:7] == (manifest.PLAY, 1, 1, 0, 0, 2 if len(p.titles[0].chapters) > 2 else 1, manifest.NONE)
     assert m["nodes"][6][2] == -2 and m["menus"][1][8] == manifest.MENU_LOOP and m["menus"][0][8] == 0

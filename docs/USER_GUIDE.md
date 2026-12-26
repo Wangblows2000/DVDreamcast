@@ -123,6 +123,15 @@ While the panel is open in a DVD menu, the menu waits: buttons do not reach it, 
 After you change the display rate, the player asks if you see the picture. With no answer it goes back after 12 seconds.
 Automatic uses 50 Hz only for PAL material on a European console with a cable that allows it.
 
+### On the memory card's screen
+
+While a title plays, the VMU shows the name of the disc, the title, "current time/total time" and a progress bar. Long names scroll.
+Titles under an hour show minutes and seconds only. In a DVD menu it shows the disc name and "Menu".
+
+## Disc titles
+
+Every disc is titled after its ISO file: `nanacast.iso` becomes "nanacast DVDreamcast". The image file gets the same name unless you type another one.
+
 ## Multi-disc sets
 
 Only the profile "Maximum quality" makes several discs, and only if one disc cannot give an acceptable picture. Short titles stay whole. Long titles are cut at chapters.

@@ -320,7 +320,8 @@ def test_split_must_be_confirmed_and_replacing_is_announced(app, tmp_path):
         return e
     win.backend.estimate = two
     win.project.build.profile = "quality"
-    old = tmp_path / "out" / "Nanacast _b_ (disc 1 of 2)" / "Nanacast _b_ (disc 1 of 2).gdi"
+    name = win.project.disc_title() + " (disc 1 of 2)"
+    old = tmp_path / "out" / name / f"{name}.gdi"
     old.parent.mkdir(parents=True)
     old.write_text("x")
     to_summary(app, win, tmp_path)

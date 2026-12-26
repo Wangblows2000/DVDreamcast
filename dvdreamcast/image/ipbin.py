@@ -34,7 +34,7 @@ def make_ip(title: str, gd: bool, disc=None) -> bytes:
     put(0x50, 16, DATE)
     put(0x60, 16, "1ST_READ.BIN")
     put(0x70, 16, "DVDREAMCAST")
-    put(0x80, 128, "".join(c if " " <= c <= "~" else "?" for c in title).upper() or "DVDREAMCAST")
+    put(0x80, 128, "".join(c if " " <= c <= "~" else "?" for c in title) or "DVDREAMCAST")
     if gd:                                          # track table of the high-density area: entry 0 is track 3
         ip[0x104:0x108] = struct.pack("<I", GD_LBA + 150)[:3] + b"\x41"
         ip[0x108:0x104 + 4 * 97] = b"\xff" * (4 * 96)

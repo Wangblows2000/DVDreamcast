@@ -310,7 +310,7 @@ def render_html(project, result, sections) -> str:
 def write(project, result, out_dir) -> tuple[Path, Path]:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    stem = safe_name(project.build.output_name or project.name or Path(source_name(project)).stem)
+    stem = safe_name(project.build.output_name or project.disc_title())
     sections = _sections(project, result)
     hp, jp = out / f"{stem}_report.html", out / f"{stem}_report.json"
     hp.write_text(render_html(project, result, sections), encoding="utf-8", errors="replace")

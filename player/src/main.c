@@ -709,6 +709,11 @@ static void budget(void) {
           (unsigned long)pvr_mem_available() / 1024, (unsigned long)snd_mem_available() / 1024);
 }
 
+static void vmu_tick(void) {
+    const char *disc = mstr(M.h->title_str); int t = mode == A_PLAY ? P.title : mode == A_STOP && resume.valid ? resume.title : NO;
+    if (t < 0 || t >= (int)M.h->titles.count) { vmu_show(disc, mode == A_MENU ? "Menu" : mode == A_LIST ? "Titles" : "", 0, 0); return; }
+    vmu_show(disc, mstr(M.title[t].name_str), mode == A_PLAY ? eng_ms() : resume.ms, M.title[t].duration_ms);
+}
 int main(void) {
     cont_btn_callback(0, CONT_RESET_BUTTONS, NULL);                      /* the exit combination is handled here */
     thd_set_prio(thd_get_current(), 8);
@@ -738,6 +743,7 @@ int main(void) {
                 if (pad.down & (CONT_A | CONT_START)) play_title(sel, 0, NO);
                 else if (pad.down & CONT_B) { if (resume.valid) { mode = A_STOP; } else if (M.h->root_node != DCF_NONE) go(M.h->root_node); need_draw = true; }
             }
+            if (!restart) vmu_tick();
         }
         render();
     }

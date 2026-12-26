@@ -726,8 +726,8 @@ class _Build:
         res.unsupported = [f"{t.name}: camera angles 2 to {t.angles}." for t in self.titles if t.angles > 1]
 
     def images(self, discs: int, res: BuildResult):
-        name = self.b.output_name or self.p.name or "DVDreamcast"
-        title = manifest.text(self.p.name or name)
+        name = self.b.output_name or self.p.disc_title()
+        title = manifest.text(self.p.disc_title())
         player = ("1ST_READ.BIN", self.player)
         for d in range(1, discs + 1):
             _check(self.cancel)

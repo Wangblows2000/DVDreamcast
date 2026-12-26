@@ -10,6 +10,7 @@ picture space (player/include/dcfmt.h). Unknown JSON keys are kept in `extra` so
 from __future__ import annotations
 import dataclasses, json, os, time, types, typing
 from dataclasses import dataclass, field
+from pathlib import PureWindowsPath
 from typing import Any, Optional
 
 FORMAT = "dvdreamcast-project"
@@ -213,6 +214,14 @@ class Project:
     nav: Navigation = field(default_factory=Navigation)
     build: BuildOptions = field(default_factory=BuildOptions)
     extra: dict[str, Any] = field(default_factory=dict)
+
+    def disc_title(self) -> str:
+        """The title of the finished disc and of its files: the name of the ISO file and "DVDreamcast"."""
+        p = PureWindowsPath(self.source.path)                   # handles / and \\ on any system
+        if p.name.upper() == "VIDEO_TS" or p.suffix.lower() == ".ifo":
+            p = p.parent if p.parent.name.upper() != "VIDEO_TS" else p.parent.parent
+        name = (p.stem if p.suffix.lower() in (".iso", ".img", ".mdf", ".bin", ".udf") else p.name) or self.name
+        return f"{name} DVDreamcast".strip()
 
     def title(self, tid: str) -> Title:
         return next(t for t in self.titles if t.id == tid)

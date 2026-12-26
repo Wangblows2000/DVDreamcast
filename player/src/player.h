@@ -107,6 +107,9 @@ void eng_set_sub(int i);                                   /* -1 off */
 void eng_stats(void);
 rectf pic_map(int aspect, bool tv169, float x, float y, float w, float h);       /* picture space -> screen */
 
+/* ---- vmu.c: the screen of the memory card ---- */
+void vmu_show(const char *disc, const char *title, int ms, int dur);       /* dur 0: no time; may be called every frame */
+
 /* ---- save.c: resume positions and settings on a VMU ---- */
 typedef struct { uint32_t project_id; uint16_t title, node; uint32_t ms, stamp; int8_t audio, sub; uint8_t pad[2]; } save_pos;
 typedef struct { uint8_t tv169, display; int8_t volume; uint8_t pad; } save_set;  /* display: 0 auto, 1 50 Hz, 2 60 Hz; volume: steps of 10 % from 100 % */

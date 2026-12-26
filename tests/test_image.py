@@ -50,7 +50,7 @@ def test_iso_and_boot_sector_fields(made):
     assert ip[0x25:0x30] == (b"GD" if kind == "gdi" else b"CD") + b"-ROM1/1  "
     assert ip[0x20:0x24] == b"%04X" % binascii.crc_hqx(ip[0x40:0x50], 0xFFFF)
     assert ip[0x30:0x40] == b"JUE     E000F10 " and ip[0x60:0x70] == b"1ST_READ.BIN    "
-    assert ip[0x80:0x100] == b"MY FILM".ljust(128)
+    assert ip[0x80:0x100] == b"My Film".ljust(128)
     toc = ip[0x104:0x108]
     assert toc == (struct.pack("<I", 45150)[:3] + b"\x41" if kind == "gdi" else bytes(4))
     assert pvd[:8] == b"\x01CD001\x01\x00" and pvd[40:47] == b"MY_FILM"
@@ -272,7 +272,7 @@ def test_scramble_matches_kos(tmp_path):
 @pytest.mark.skipif(not (KOS / "makeip/makeip").exists(), reason="KOS makeip not installed")
 def test_ip_matches_makeip(tmp_path):
     subprocess.run([KOS / "makeip/makeip", "-f", "-d", ipbin.DATE, "-i", "CD-ROM1/1", "-n", ipbin.PRODUCT, "-c",
-                    "DVDREAMCAST", "-g", "MY FILM", tmp_path / "IP.BIN"], check=True, capture_output=True)
+                    "DVDREAMCAST", "-g", "My Film", tmp_path / "IP.BIN"], check=True, capture_output=True)
     assert ipbin.make_ip("My Film", False) == (tmp_path / "IP.BIN").read_bytes()
 
 
