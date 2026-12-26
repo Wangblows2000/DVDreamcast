@@ -97,3 +97,17 @@ def test_garbage_never_crashes():
 def test_liveness():
     live = vm.live_registers([setg(1, 5), setgr(2, 1), if_goto(2, 2, 1, 1), setg(3, 1, 3), setgr(4, 0x81)])
     assert live == {1, 2}
+
+
+def test_line_zero_and_empty_links_go_on():
+    assert g([goto(0), setg(1, 7), EXIT])[0].g[1] == 7
+    assert g([cmd(0, 3), setg(1, 7), EXIT])[0].g[1] == 7          # SetTmpPML without a line
+    t6 = cmd(0xD1, 2, 0, 7)                                       # g2 = 7, link code 0
+    r, link_ = g([t6, setg(1, 7), EXIT])
+    assert (r.g[1], r.g[2], link_) == (7, 7, ("Exit",))
+    assert vm.compile_flow(t6)[5] is None and vm.compile_flow(goto(0))[4] == 0
+
+
+def test_player_settings():
+    assert (Regs().s[14], Regs(wide=True).s[14]) == (0x0200, 0x0C00)          # 4:3 letterbox, 16:9
+    assert [Regs(region=n).s[20] for n in (1, 2, 6)] == [1, 2, 32]

@@ -204,6 +204,41 @@ def test_damaged_cdi(tmp_path):
     assert bad(p) == {"Image tracks"}
 
 
+def test_cdi_descriptor_fields(tmp_path):
+    """Every record at its place, up to the disc information that only some programs read."""
+    p = build("cdi", tmp_path, [("1ST_READ.BIN", b"x" * 100)])
+    raw = p.read_bytes()
+    size = struct.unpack("<I", raw[-4:])[0]
+    d, pos = raw[-size:], 0
+
+    def take(fmt):
+        nonlocal pos
+        pos += struct.calcsize("<" + fmt)
+        return struct.unpack_from("<" + fmt, d, pos - struct.calcsize("<" + fmt))
+
+    def header():
+        assert take("20s")[0] == bytes([0, 0, 1, 0, 0, 0, 255, 255, 255, 255]) * 2
+        assert take("BBBB") == (0xAB, 0, 0x10, 2)                  # last: tracks on the disc
+        assert take(f"{take('B')[0]}s") == (b"disc.cdi",)
+        assert take("11xIII") == (2, 0, 0x80000000) and take("IHH") == (360000, 0, 0x98)     # medium type: CD
+    n = 302                                                        # smallest data track
+    assert take("B") == (2,)
+    for session, mode, lba, length, code, ctl in ((0, 0, 0, 302, 2, 0), (1, 2, 11702, n, 1, 4)):
+        assert take("BHI") == (0, 1, 0)
+        header()
+        assert take("HIII2x") == (2, 150, length, 0)               # indexes, no CD-Text
+        assert take("I4xIIII16x") == (mode, session, 0, lba, 150 + length)
+        assert take("IIxI4x12xI") == (code, ctl, 150 + length, 0)
+        assert take("x8sIIIII42x4s12x") == (b"\xff" * 8, 1, 0x80, 2, 0x10, 44100, b"\xff" * 4)
+        assert take("B5xBxI") == (mode, 0, lba)
+    assert take("BHI") == (0, 0, 0)                                # a session without tracks ends the list
+    header()
+    assert take("I") == (11702 + n + 150,)
+    assert take(f"{take('B')[0]}s") == (b"My Film",)
+    assert take("BII") == (0, 1, 1) and not any(take("29s")[0])
+    assert take("II") == (0x80000006, size) and pos == size
+
+
 def test_validator_never_raises(tmp_path):
     r = random.Random(3)
     cdi = build("cdi", tmp_path, [("1ST_READ.BIN", b"x" * 100)])

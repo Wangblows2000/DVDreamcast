@@ -13,35 +13,41 @@ from .sector import encode_mode2
 VERSION35 = 0x80000006
 AUDIO_SECTORS = 302
 MIN_TRACK = 302                 # a CD track is at least 4 seconds
+TRACKS = 2                      # in as many sessions
 MARK = bytes([0, 0, 1, 0, 0, 0, 255, 255, 255, 255])
 
 
-def _track(filename: bytes, session: int, number: int, mode: int, lba: int, length: int, code: int, end: int) -> bytes:
+def _header(filename: bytes) -> bytes:
+    """The block in front of every track and of the disc information."""
+    return b"".join([MARK, MARK, b"\xab\0\x10", bytes([TRACKS, len(filename)]), filename,
+                     bytes(11), struct.pack("<IIIIHH", 2, 0, 0x80000000, 360000, 0, 0x98)])     # capacity, medium: CD
+
+
+def _track(session: int, mode: int, lba: int, length: int) -> bytes:
+    """The only track of a session. Sessions count from 0, tracks from 0 inside their session."""
     total = CD_PREGAP + length
     return b"".join([
-        struct.pack("<I", 0), MARK, MARK, bytes(4), bytes([len(filename)]), filename,
-        bytes(19), struct.pack("<III", 0x80000000, 360000, 0x98),      # medium: CD-R
         struct.pack("<HII", 2, CD_PREGAP, length),                      # indexes 0 and 1
-        bytes(6), struct.pack("<I", mode), bytes(4),
-        struct.pack("<IIII", session, number, lba, total), bytes(16),
-        struct.pack("<I", code),                                        # 1 = 2336, 2 = 2352 bytes per sector
+        bytes(4), bytes(2), struct.pack("<I", mode), bytes(4),          # no CD-Text
+        struct.pack("<IIII", session, 0, lba, total), bytes(16),
+        struct.pack("<I", 1 if mode else 2),                            # stored sectors: 1 = 2336, 2 = 2352 bytes
         struct.pack("<IBII", 4 if mode else 0, 0, total, 0), bytes(16),  # control, length again, no ISRC
-        bytes(5), b"\xff\xff\xff\xff", bytes(78),
+        b"\0" + b"\xff" * 8, struct.pack("<IIIII", 1, 0x80, 2, 0x10, 44100), bytes(42), b"\xff" * 4, bytes(12),
+        struct.pack("<B5xBBI", mode, 0, 0, lba),                        # session type; last track of its session
     ])
 
 
 def _descriptor(name: str, data_length: int, title: str) -> bytes:
+    """Layout checked against cdirip, libMirage, cdi4dc and mkdcdisc. A session record is: tracks (u16), 0 (u32),
+    tracks; one byte lies between the records. A session without tracks announces the disc information."""
     fn = name.encode("ascii", "replace")[-255:]
-    end = CD_DATA_LBA + data_length
-    d = [struct.pack("<H", 2)]                                          # sessions
-    for session, (mode, lba, length, code, send) in enumerate(
-            [(0, 0, AUDIO_SECTORS, 2, AUDIO_SECTORS), (2, CD_DATA_LBA, data_length, 1, end)]):
-        d.append(struct.pack("<H", 1))                                  # tracks in this session
-        d.append(_track(fn, session, session, mode, lba, length, code, send))
-        d.append(struct.pack("<B5xBBI", mode, 0, 0, send))              # session trailer (13 bytes with the pad)
-        d.append(b"\0")
     vol = title.encode("ascii", "replace")[:32]
-    d.append(struct.pack("<IB", end, len(vol)) + vol + bytes(1 + 4 + 4 + 13 + 4))   # disc: size, label, catalogue
+    d = [struct.pack("<B", TRACKS)]                                     # sessions
+    for session, (mode, lba, length) in enumerate([(0, 0, AUDIO_SECTORS), (2, CD_DATA_LBA, data_length)]):
+        d += [struct.pack("<BHI", 0, 1, 0), _header(fn), _track(session, mode, lba, length)]
+    d += [struct.pack("<BHI", 0, 0, 0), _header(fn),
+          struct.pack("<IB", CD_DATA_LBA + data_length + CD_PREGAP, len(vol)), vol,
+          struct.pack("<BII", 0, 1, 1), bytes(13 + 4 + 4 + 8)]          # no catalogue number, no CD-Text
     body = b"".join(d)
     return body + struct.pack("<II", VERSION35, len(body) + 8)
 

@@ -75,14 +75,17 @@ def simplify(ex: Explorer, first: int, root: int | None, visible) -> tuple[list[
         nodes.append(Raw("stop"))
         ok.add(len(nodes) - 1)
         nodes[root_i].next = len(nodes) - 1
-        nodes[root_i].seg = _timed(nodes[root_i].seg)
+        nodes[root_i].seg = _timed(ex, nodes[root_i].seg)
         ok.add(root_i)
     for i in range(len(nodes)):
         if i not in ok:
             n = nodes[i]
-            ex.note("A picture without buttons would stay on screen forever on the original disc; here it continues to the "
-                    "root menu after a few seconds.")
-            n.seg, n.next = _timed(n.seg), root_i
+            n.seg = _timed(ex, n.seg)
+            back = n.menu_node if n.menu_node in ok else None
+            ex.note(f"\"{menu_name(ex, n.seg.loc, [n])}\" has no buttons on the original disc and stays on screen until the "
+                    f"Menu button is pressed; here it goes on to the {'menu of that button' if back is not None else 'root menu'}"
+                    " by itself after it was shown once.")
+            n.next = root_i if back is None else back
 
     # 3. merge nodes that cannot be told apart (partition refinement)
     def content(n):
@@ -127,8 +130,10 @@ def simplify(ex: Explorer, first: int, root: int | None, visible) -> tuple[list[
     return out, first, (root_out if root is not None else None)
 
 
-def _timed(seg):
-    return replace(seg, still_ms=5000 if seg.still_ms is None else seg.still_ms, loop_cell=None)
+def _timed(ex, seg):
+    """Shown once, but for at least 5 seconds."""
+    ms = sum(ex.d.cell(seg.loc, c).ms for c in seg.cells)
+    return replace(seg, still_ms=5000 if seg.still_ms is None else max(seg.still_ms, 5000 - ms), loop_cell=None)
 
 
 def _number(keys):

@@ -177,8 +177,9 @@ def test_no_way_out_gets_an_exit(tmp_path):
     assert p.titles
 
 
-def test_multi_angle_uses_only_angle_one(tmp_path):
-    a = Angles([C(6000), C(6000), C(6000)], 4)
+@pytest.mark.parametrize("linked", [True, False])
+def test_multi_angle_uses_only_angle_one(tmp_path, linked):
+    a = Angles([C(6000), C(6000), C(6000)], 4, linked)
     iso = disc(tmp_path, [V([P([C(5000), a, C(5000)], programs=[1, 2, 5])], ptt=[[(1, 1), (1, 2), (1, 3)]])], tt=[(1, 1, 3)])
     t = check(dvd.analyze(iso)).titles[0]
     assert t.angles == 3 and t.duration_ms == 16000 and [c.start_ms for c in t.chapters] == [0, 5000, 11000] and len(t.cells) == 6
@@ -439,3 +440,70 @@ def test_resume_without_a_film_is_silent_and_call_from_the_title_end_plays_again
     end = p.nav.nodes[follow(p, p.nav.first_play, 1).next]
     again = p.nav.nodes[end.targets[0]]
     assert (again.type, again.chapter) == ("play", 1)
+
+
+@pytest.mark.parametrize("prohibited,region", [(0, 1), (0xFE, 1), (0xFD, 2)])
+def test_region_check_sees_one_allowed_region(tmp_path, prohibited, region):
+    def patch(files):
+        for n in ("VIDEO_TS.IFO", "VIDEO_TS.BUP"):
+            b = bytearray(files[n])
+            b[0x23] = prohibited
+            files[n] = bytes(b)
+    fp = P(pre=[setgr(0, 0x80 | 20), if_goto(0, 2, 1 << region - 1, 4), jump_tt(2), jump_tt(1)])
+    p = run(tmp_path, [V([P([C(60000)]), P([C(5000)])])], fp=fp, patch=patch)
+    assert p.nav.nodes[p.nav.first_play].title == "t001"
+
+
+def test_resume_can_set_the_button(tmp_path):
+    from dvdreamcast.dvd.disc import Disc
+    from dvdreamcast.dvd.explore import Explorer
+    from dvdreamcast.dvd.iso import Image
+    with Image(disc(tmp_path, [V([P([C(60000)])], [P([still(link(16))], entry=3)])])) as im:
+        ex = Explorer(Disc(im))
+        loc, menu = ("VTS", 1, 1), ("VTSM", 1, 1)
+        for b, want in ((0, 2), (3, 3)):
+            r = dvd.vm.Regs()
+            r.s[8], r.rsm = 5 << 10, (loc, 0, (1, 1, 1, 1, 2 << 10))
+            assert ex.resolve(menu, 0, ("RSM", b), r) == ("cell", loc, 0) and r.s[8] >> 10 == want and r.rsm is None
+
+
+def test_long_cell_uses_the_exact_time(tmp_path):
+    """29.97 pictures per second counted as 30: the IFO is 1.2 s off after 20 minutes. A real contradiction is not trusted."""
+    p = run(tmp_path, [V([P([C(1200000, ifo_ms=1198800)]), P([C(1200000, ifo_ms=900000)])])], fp=P(pre=[jump_tt(1)]))
+    assert [t.duration_ms for t in p.titles] == [1200000, 900000]
+
+
+def test_choice_of_a_duplicate_subtitle_stream(tmp_path):
+    root = P([still(set_stn(sub=0x40 | 2), set_stn(sub=0x40 | 1), jump_tt(1))], entry=3)
+    from dvdreamcast.dvd import analysis
+    ctl = [0x80000000, 0x81010101, 0x80000000]       # logical 2 shows the data of logical 0
+    assert analysis.sub_aliases([None] * 3, ctl, False) == {2: 0}
+
+    def patch(files):
+        for n in ("VTS_01_0.IFO", "VTS_01_0.BUP"):
+            files[n] = files[n].replace(struct.pack(">III", 0x80000000, 0x81010101, 0x82020202), struct.pack(">III", *ctl))
+    p = run(tmp_path, [V([P([C(60000)], subs=3)], [root], subs=(("en", 1), ("fr", 1), ("en", 1)))], fp=P(pre=[vtsm(1)]), patch=patch)
+    assert [s.logical for s in p.titles[0].subs] == [0, 1]
+    assert [follow(p, p.nav.first_play, b).set_sub for b in (0, 1)] == [0, 1]
+
+
+def test_slide_show_is_held_as_menus(tmp_path):
+    show = P([C(500, still=4), C(500, still=255), C(500, still=7)], post=[jump_vts_ptt(1, 1)])
+    p = run(tmp_path, [V([P([C(60000)]), show])], fp=P(pre=[jump_tt(2)]))
+    assert len(p.titles) == 1 and any("slide show" in n for n in p.nav.notes)
+    i, waits = p.nav.first_play, []
+    while (n := p.nav.nodes[i]).type == "menu":
+        waits.append(p.menu(n.menu).still_ms)
+        i = n.next
+    assert waits == [4000, 10000, 7000] and n.title == "t001"
+    p = run(tmp_path, [V([show])], fp=P(pre=[jump_tt(1)]))      # nothing but slides: stays a title, and the report says so
+    assert len(p.titles) == 1 and any("3 still pictures" in n for n in p.nav.notes)
+
+
+def test_picture_without_buttons_goes_where_the_menu_button_leads(tmp_path):
+    menus = [P([still(link_pgc(2))], entry=3), P([C(6000)], post=[link_cell(1)])]
+    p = run(tmp_path, [V([P([C(60000)])], menus)], vmgm=[P([still(vtsm(1), jump_tt(1))], entry=2)], fp=FP)
+    root = p.nav.nodes[p.nav.first_play].targets[0]
+    clip = p.nav.nodes[p.nav.nodes[root].targets[0]]
+    assert clip.next == clip.menu_node == root and not p.menu(clip.menu).loops
+    assert any("Clip without buttons 2" in n for n in p.nav.notes)

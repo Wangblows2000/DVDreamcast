@@ -56,6 +56,32 @@ def sub_tracks(attrs, control, wide) -> list[SubTrack]:
     return out
 
 
+def sub_aliases(attrs, control, wide) -> dict[int, int]:
+    """Logical subtitle streams that show the same data as an earlier one (left out by sub_tracks) -> that one."""
+    first, out = {}, {}
+    for i, _ in enumerate(attrs):
+        if control[i] & 0x80000000:
+            j = first.setdefault(control[i] >> (16 if wide else 24) & 31, i)
+            if j != i:
+                out[i] = j
+    return out
+
+
+def _merge_sub_choices(disc, pr):
+    """Menu choices of a left out duplicate select the track that was kept."""
+    alias = {}
+    for t in pr.titles:
+        v = disc.vts[t.vts]
+        alias[t.id] = sub_aliases(v.subs, disc.pgc((VTST, t.vts, t.pgcn)).sub_control, v.video.wide)
+    vts = {m.id: m.vts for m in pr.menus}
+    for n in pr.nav.nodes:
+        if n.set_sub is None or n.set_sub < 0:
+            continue
+        near = [t for t in pr.titles if (t.id == n.title if n.title else not vts.get(n.menu) or t.vts == vts[n.menu])]
+        if not any(s.logical == n.set_sub for t in near for s in t.subs):
+            n.set_sub = next((a[n.set_sub] for t in near if n.set_sub in (a := alias[t.id])), n.set_sub)
+
+
 class _CellList:
     """Builds model.Cell lists whose rounded durations add up exactly."""
 
@@ -287,6 +313,7 @@ def _analyze(im, progress, cancel) -> Project:
         pr.menus.append(m)
 
     pr.nav = graph.to_model(ex, raws, first, root, menu_ids, title_ids)
+    _merge_sub_choices(disc, pr)
     classify.classify(pr.titles, pr.nav)
     progress(0.9, "Naming the tracks")
     deadline = time.monotonic() + SUB_SCAN_SECONDS

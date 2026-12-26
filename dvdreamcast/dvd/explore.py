@@ -12,6 +12,7 @@ from .errors import DvdCancelled
 log = logging.getLogger("dvdreamcast")
 STATE_CAP, LOC_CAP = 4000, 200                    # all states, states per menu (64 once half of all are used)
 ROOT = -2                                          # "go to the root menu", resolved at the end
+SLIDE_MS = 10000                                   # slides that wait for a key
 KEY = ("key",)                                     # Regs.rsm: the viewer interrupted a title; the player knows where
 NO_RESUME = "nothing to resume"
 MENU_NAMES = {2: "Title menu", 3: "Root menu", 4: "Subtitle menu", 5: "Audio menu", 6: "Angle menu", 7: "Chapter menu"}
@@ -249,8 +250,16 @@ class Explorer:
             self._add(plan, ptt)
 
     def _add(self, plan, ptt):
-        if plan.dur < MIN_TITLE_MS * 90:
-            return False                           # carries commands only
+        ps = [(self.d.pgc((VTST, plan.vts, g)), c) for g, c in plan.items]
+        n = sum(self.d.held(p, c) for p, c in ps)
+        short = plan.dur < MIN_TITLE_MS * 90       # carries commands only
+        if n:
+            name = self.tname(plan)
+            self.note(f"{name[:1].upper()}{name[1:]} stops on {n} still picture{'s' * (n > 1)} on the original disc. " + (
+                "It has no moving video and was left out." if short else
+                "The converted video cannot wait there: it plays on without the pause."))
+        if short:
+            return False
         pos = {}
         for i, x in enumerate(plan.items):
             pos.setdefault(x, i)
@@ -330,7 +339,8 @@ class Explorer:
                         act = ("post", loc)
                         continue
                     c = self._seq_cell(p, max(c, 0))
-                    if loc[0] == VTST and p.duration_ms < MIN_TITLE_MS and not d.cell(loc, c).hli and p.cells[c].still != 255 \
+                    if loc[0] == VTST and p.duration_ms < MIN_TITLE_MS and not d.cell(loc, c).hli and \
+                            not (p.cells[c].still == 255 or d.held(p, c) and d.is_menu(loc)) \
                             or not d.cell(loc, c).ranges:
                         act = self._after_cell(loc, c, r)        # nothing to see
                         continue
@@ -598,8 +608,12 @@ class Explorer:
             if last and not pc.cmd:
                 still = max(still, p.still * 1000)
             if (pc.still == 255 or pc.still_vobu or last and p.still == 255 and not pc.cmd) and not force:
-                still = None
-                break
+                if loc[0] != VTST or bcell is not None:
+                    still = None
+                    break
+                still = SLIDE_MS                   # a slide without buttons waits for the "next chapter" key
+                self.note(f"Pictures of a slide show (title set {loc[1]}) wait for a key on the original disc; here the next "
+                          f"one follows after {SLIDE_MS // 1000} seconds.")
             r.elapse(info.ms + still)
             if force:                              # button activated by the disc itself when the cell ends
                 b = info.hli.buttons[force - 1 if 0 < force <= len(info.hli.buttons) else max(n.button, 0)]
@@ -679,10 +693,6 @@ class Explorer:
         for _ in range(len(plan.items) + 1):
             loc = (VTST, plan.vts, plan.items[i][0])
             c = plan.items[i][1]
-            pc = d.pgc(loc).cells[c]
-            if pc.still or pc.still_vobu:
-                self.note(f"{self.tname(plan)[:1].upper()}{self.tname(plan)[1:]} holds still pictures for some time; the "
-                          "converted video does not wait there.")
             r.elapse(d.cell(loc, c).ms)
             arr = self.advance(self._after_cell(loc, c, r), r)
             i += 1

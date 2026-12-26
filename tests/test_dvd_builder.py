@@ -55,12 +55,14 @@ class C:
     s_ptm: int = 45000
     scramble: bool = False
     fill: int = 1                                  # dummy sectors per VOBU
+    ifo_ms: int = 0                                # playing time stated in the IFO when it is not ms
 
 
 @dataclass(eq=False)
 class Angles:
     cells: list
     units: int = 3
+    linked: bool = True                            # False: no unit links, only the VOBU search links (non-seamless angles)
 
 
 @dataclass(eq=False)
@@ -114,7 +116,7 @@ def pack(sid, payload, sub=None, pts=None, scramble=False):
     return (b"\0\0\1\xba" + bytes(10) + b"\0\0\1" + bytes([sid]) + struct.pack(">H", len(body)) + body + pad)[:SEC]
 
 
-def nav_pack(lbn, s, e, ea, buttons=(), fosl=0, foac=0, groups=1, vob=1, cell=1, ilvu=None):
+def nav_pack(lbn, s, e, ea, buttons=(), fosl=0, foac=0, groups=1, vob=1, cell=1, ilvu=None, next_vobu=0x3FFFFFFF):
     d = bytearray(SEC)
     d[0:4], d[14:18] = b"\0\0\1\xba", b"\0\0\1\xbb"
     d[0x26:0x2D] = b"\0\0\1\xbf\x03\xd4\0"
@@ -138,6 +140,7 @@ def nav_pack(lbn, s, e, ea, buttons=(), fosl=0, foac=0, groups=1, vob=1, cell=1,
     struct.pack_into(">III", d, q + 4, lbn, ea, ea)
     struct.pack_into(">H", d, q + 0x18, vob)
     d[q + 0x1B] = cell
+    struct.pack_into(">I", d, q + 0xEA + 80, next_vobu)
     if ilvu:
         struct.pack_into(">HII", d, q + 0x20, 0x6000, *ilvu)
     return bytes(d)
@@ -179,7 +182,8 @@ class Vobs:
             for k, c in enumerate(a.cells):
                 s, e = (c.s_ptm + round(c.ms * 90 * x / a.units) for x in (u, u + 1))
                 nxt = 2 * n if u < a.units - 1 else 0
-                self.data += nav_pack(self.n, s, e, 1, vob=k + 1, ilvu=(1, nxt)) + pack(0xE0, bytes([0xA0 + k]) * 100)
+                self.data += nav_pack(self.n, s, e, 1, vob=k + 1, ilvu=(1, nxt) if a.linked else None,
+                                      next_vobu=0x80000000 | nxt if nxt else 0xBFFFFFFF) + pack(0xE0, bytes([0xA0 + k]) * 100)
         for k in range(n):
             r.append((first + 2 * k, first + 2 * (n * (a.units - 1) + k) + 1, first + 2 * (n * (a.units - 1) + k), k + 1,
                       1 if k == 0 else 3 if k == n - 1 else 2, first + 2 * k + 1))
@@ -213,7 +217,7 @@ def build_pgc(p, vobs):
         d += bytes(progs) + bytes(len(progs) & 1)
         struct.pack_into(">H", d, 0xE8, len(d))
         for c, w, ang in rows:
-            d += bytes([(w[4] << 6 | 0x10 | 4) if ang else 0, 0, c.still, c.cmd]) + bcd(c.ms) + struct.pack(">IIII", w[0], w[5], w[2], w[1])
+            d += bytes([(w[4] << 6 | 0x10 | 4) if ang else 0, 0, c.still, c.cmd]) + bcd(c.ifo_ms or c.ms) + struct.pack(">IIII", w[0], w[5], w[2], w[1])
         struct.pack_into(">H", d, 0xEA, len(d))
         for c, w, _ in rows:
             d += struct.pack(">HBB", w[3], 0, 1)

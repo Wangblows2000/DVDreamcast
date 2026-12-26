@@ -65,7 +65,7 @@ def make_gdi(files, out_dir, name, title, progress=None, cancel=None, *, disc=No
             write_track(f, entries, GD_LBA, title, sectors, ip, lambda b: b, SEC, prog)
         with open(parts[0], "wb") as f:
             f.write(_low_track(entries, title, GD_LBA + sectors))
-        with open(parts[3], "w", encoding="ascii", newline="\n") as f:
+        with open(parts[3], "w", encoding="ascii", newline="\r\n") as f:
             f.write(f"3\n1 0 4 2048 track01.bin 0\n2 450 0 2352 track02.raw 0\n3 {GD_LBA} 4 2048 track03.bin 0\n")
         for p, n in zip(parts, names):
             os.replace(p, folder / n)

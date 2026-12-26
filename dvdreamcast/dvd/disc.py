@@ -33,6 +33,7 @@ class Disc:
         self._cells: dict = {}
         self._extents: dict = {}
         self._warned: set = set()
+        self._hold: bool | None = None
         self.vts: dict[int, Ifo] = {}
         for n in range(1, 100):
             names = f"VTS_{n:02d}_0.IFO", f"VTS_{n:02d}_0.BUP"
@@ -235,11 +236,32 @@ class Disc:
         """Cell indices in playback order, first angle only."""
         return [i for i, c in enumerate(self.pgc(loc).cells) if not (c.block_type == 1 and c.block_mode in (2, 3))]
 
+    @staticmethod
+    def held(p: Pgc, i: int) -> bool:
+        """Does cell i of the PGC stop on its last picture?"""
+        return bool(p.cells[i].still or p.cells[i].still_vobu or i == len(p.cells) - 1 and p.still)
+
+    def _slides(self, p) -> bool:
+        """Hardly any motion, and most cells hold their picture."""
+        n = len(p.cells) if p else 0
+        return n > 0 and p.duration_ms <= 1000 * n and 2 * sum(self.held(p, i) for i in range(n)) >= n
+
+    def _hold_slides(self) -> bool:
+        """Slide shows become button-less menus, unless nothing else would be left as a title or there are very many."""
+        if self._hold is None:
+            ps = [p for v in self.vts.values() for p in v.titles if p and p.cells]
+            self._hold = any(not self._slides(p) and p.duration_ms >= MIN_TITLE_MS for p in ps) and \
+                sum(len(p.cells) for p in ps if self._slides(p)) <= 300
+        return self._hold
+
     def is_menu(self, loc) -> bool:
-        """Menus proper, and title PGCs that behave as menus (still galleries, menus authored in the title domain)."""
+        """Menus proper, and title PGCs that behave as menus (still galleries, slide shows, menus authored in the title
+        domain): only menus can hold a picture on the converted disc."""
         if loc[0] != VTST:
             return True
         p = self.pgc(loc)
+        if self._slides(p) and self._hold_slides():
+            return True
         if p.duration_ms > 600000:
             return False
         withb = sum(1 for i in range(len(p.cells)) if self.cell(loc, i).hli)
