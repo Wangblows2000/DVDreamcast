@@ -32,6 +32,11 @@ class Win(MainWindow):
     def confirm(self, *a):
         return self.answer
 
+    split = "split"
+
+    def ask_split(self, discs):
+        return self.split
+
 
 def wait(app, cond, timeout=20):
     end = time.monotonic() + timeout
@@ -302,3 +307,33 @@ def test_screenshots(app, tmp_path, dark, many, size):
         app.processEvents()
     w2.grab().save(str(out / f"{tag}-1-import-recent.png"))
     theme.apply(app, False)
+
+
+def test_split_must_be_confirmed_and_replacing_is_announced(app, tmp_path):
+    win, iso = make(app, tmp_path)
+    to_review(app, win, iso)
+    real = win.backend.estimate
+
+    def two(p):
+        e = real(p)
+        e.discs, e.disc_bytes = 2, [e.total_bytes // 2] * 2
+        return e
+    win.backend.estimate = two
+    win.project.build.profile = "quality"
+    old = tmp_path / "out" / "Nanacast _b_ (disc 1 of 2)" / "Nanacast _b_ (disc 1 of 2).gdi"
+    old.parent.mkdir(parents=True)
+    old.write_text("x")
+    to_summary(app, win, tmp_path)
+    idle(app, win)
+    summary = win.pages[SUMMARY]
+    assert "split over 2 discs" in summary.split_text[0]
+    from PySide6.QtWidgets import QLabel
+    assert any("will be replaced" in w.text().replace("\u200b", "") for w in summary.findChildren(QLabel))
+    confirm_removals(win)
+    win.split = ""
+    win.next.click()
+    assert win.step == SUMMARY and not win.building
+    win.split = "one"
+    win.next.click()
+    idle(app, win)
+    assert win.step == SUMMARY and win.project.build.profile == "balanced"

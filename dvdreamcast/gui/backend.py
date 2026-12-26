@@ -22,6 +22,33 @@ class Backend:
         from dvdreamcast import build
         return build.build(project, work_dir, progress=progress, cancel=cancel)
 
+    def recommend(self, project):
+        from dvdreamcast.build.recommend import recommend
+        return recommend(project)
+
+    def splits(self, project) -> list[tuple]:
+        """Where titles go on to the next disc: (title, chapter, at a chapter start?, ms, disc that follows).
+        Worked out like the estimate; empty when it cannot be (never raises)."""
+        try:
+            from dvdreamcast.build import plan
+            items = plan.table_items(project)
+            over = plan.menu_overhead(project)[1] + plan.RESERVE + plan.player_size()
+            solved = plan.solve(project, items, over)
+            out = []
+            for it, parts in zip(items, solved.parts):
+                for first, _, disc in parts[1:]:
+                    ms = first / max(1, parts[-1][1]) * it.seconds * 1000
+                    starts = [c.start_ms for c in it.title.chapters] or [0]
+                    near = min(range(len(starts)), key=lambda k: abs(starts[k] - ms))
+                    if near and abs(starts[near] - ms) < 5000:
+                        out.append((it.title, near, True, starts[near], disc))
+                    else:
+                        out.append((it.title, sum(s <= ms for s in starts), False, ms, disc))
+            return out
+        except Exception as e:
+            logging.getLogger("dvdreamcast").info("split position not known: %s", e)
+            return []
+
     def validate(self, image):
         from dvdreamcast import image as img
         return img.validate_image(image)
@@ -101,6 +128,76 @@ def _highlight(iso, menu, frame: Path, out: Path) -> bool:
     size = (640, 360) if menu.video.aspect == "16:9" else (640, 480)
     return shown.scaled(*size, Qt.AspectRatioMode.IgnoreAspectRatio,
                         Qt.TransformationMode.SmoothTransformation).save(str(out))
+
+
+def unreported_notes(project, estimate) -> list[str]:
+    """What the analysis could not keep or had to approximate and the estimate does not already say."""
+    said = set(estimate.compromises) | set(estimate.warnings) | set(estimate.removed)
+    return [n for n in dict.fromkeys(project.source.notes + project.nav.notes) if n not in said]
+
+
+def plan_lines(project, estimate) -> list[str]:
+    """One line per title: the picture and sound that are planned."""
+    from dvdreamcast import report
+    titles = {t.id: t for t in project.titles}
+    out = []
+    for p in estimate.plans:
+        t = titles.get(p.id)
+        if not t:
+            continue
+        line = (f"{p.name or t.name}: {t.video.width}x{t.video.height} on the DVD, {p.width}x{p.height} on the disc, "
+                f"{report.fps_text(p.fps_num, p.fps_den)}, picture {p.video_kbps} kbit/s")
+        out.append(line + (f", sound {p.audio_rate / 1000:g} kHz" if p.audio_rate else ", no sound"))
+    return out
+
+
+def split_sentences(project, discs: int, points) -> list[str]:
+    """What splitting means for the viewer."""
+    from dvdreamcast import report
+    main = max((t for t in project.titles if t.id in project.build.titles and project.build.titles[t.id].include),
+               key=lambda t: t.duration_ms, default=None)
+    out = [f"This DVD will be split over {discs} discs. You will be asked to change discs while watching."]
+    for title, chapter, at_start, ms, _ in points:
+        h, m = divmod(int(ms // 60000), 60)
+        when = f"about {h} h {m:02} min" if h else f"about {m} min"
+        where = f"after chapter {chapter}" if at_start else f"in chapter {chapter}"
+        who = "the film" if title is main else title.name
+        out.append(f"You change discs {where} of {who}, {when} in.")
+    out.append("Choosing a video that is on another disc also asks you to change.")
+    return out
+
+
+def disc_contents(project, plans, discs: int) -> list[str]:
+    """Which videos are on which disc."""
+    ids = {t.id for t in project.titles}
+    out = []
+    for i in range(1, discs + 1):
+        names = []
+        for p in plans:
+            if p.id in ids and i in p.discs:
+                part = f" (part {p.discs.index(i) + 1} of {len(p.discs)})" if len(p.discs) > 1 else ""
+                names.append(p.name + part)
+        out.append(f"Disc {i}: " + (", ".join(names) or "menus only"))
+    return out
+
+
+def targets(project, discs: int) -> list[Path]:
+    """The image files a build with this many discs writes (the naming of build.engine.images)."""
+    from dvdreamcast.image.gdi import safe_stem
+    out = Path(project.build.output_dir or ".").resolve()
+    name = project.build.output_name or project.name or "DVDreamcast"
+    found = []
+    for d in range(1, discs + 1):
+        stem = safe_stem(name + (f" (disc {d} of {discs})" if discs > 1 else ""))
+        found.append(out / stem / f"{stem}.gdi" if project.build.output == "gdi" else out / f"{stem}.cdi")
+    return found
+
+
+def will_replace(project, discs: int) -> list[Path]:
+    """Existing images a build would overwrite. An interrupted build of this project may replace its own."""
+    if work_dir(project).is_dir():
+        return []
+    return [p for p in targets(project, discs) if p.exists()]
 
 
 def work_dir(project) -> Path:

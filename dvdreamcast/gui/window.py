@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QHBoxLay
                                QPushButton, QStackedWidget, QVBoxLayout, QWidget)
 from dvdreamcast import model
 from dvdreamcast.settings import Settings
-from . import pages
+from . import pages, recommendation
 from .backend import Backend
 from .widgets import label, scroll, set_name
 from .worker import Task
@@ -29,6 +29,7 @@ class MainWindow(QMainWindow):
         self.tasks: set[Task] = set()
         self.closing = False
         self.reached = IMPORT
+        self.rec, self.rec_key, self.rec_wanted = None, None, None
         self.thumb_dir = Path(tempfile.mkdtemp(prefix="dvdc-thumbs-"))
         self.setWindowTitle("DVDreamcast")
         self.setAcceptDrops(True)
@@ -103,6 +104,18 @@ class MainWindow(QMainWindow):
     def go(self, step: int):
         if step < 0 or step >= len(STEPS):
             return
+        if step == BUILD and self.step == SUMMARY and not self.building:
+            e = self.pages[SUMMARY].estimate
+            if e and e.discs > 1:
+                answer = self.ask_split(e.discs)
+                if answer == "one":
+                    chosen = self.project.extra.setdefault("chosen", [])
+                    chosen += [] if "profile" in chosen else ["profile"]
+                    self.project.build.profile = "balanced"
+                    self.invalidate()
+                    self.go(SUMMARY)
+                if answer != "split":
+                    return
         if self.building and step != BUILD:
             self.refresh()
             return
@@ -140,6 +153,7 @@ class MainWindow(QMainWindow):
         self.result = None
         self.autosave()
         self.refresh()
+        self.recommend()
 
     # ---- project
     def set_project(self, project: model.Project, path=None):
@@ -166,7 +180,51 @@ class MainWindow(QMainWindow):
         self.autosave()
         if self.project_path and self.project_path.is_file():
             self.settings.add_recent(self.project_path)
+        self.rec, self.rec_key, self.rec_wanted = None, None, None
         self.go(REVIEW)
+        self.recommend()
+
+    # ---- recommendation
+    def recommend(self):
+        """Work out (in the background) which preset suits the current choices."""
+        if not self.project:
+            return
+        wanted = recommendation.key(self.project)
+        if wanted == self.rec_wanted:
+            return
+        self.rec_wanted = wanted
+        project, backend = self.project, self.backend
+        snapshot = model.Project.from_json(project.to_json())
+        task = Task(lambda t: recommendation.compute(backend, snapshot), self)
+        task.succeeded.connect(lambda r, k=wanted, p=project: self._recommended(k, p, r))
+        task.failed.connect(lambda m, d, c: log.warning("no recommendation: %s\n%s", m, d))
+        self.start(task)
+
+    def _recommended(self, wanted, project, rec):
+        if wanted != self.rec_wanted or project is not self.project or self.closing:
+            return
+        first, self.rec, self.rec_key = self.rec is None, rec, wanted
+        if first and not self.building and self.step < BUILD:      # preselect, unless the user has decided
+            chosen = project.extra.get("chosen", [])
+            profile, output = self.suggested(rec)
+            if "profile" not in chosen:
+                project.build.profile = profile
+            if "output" not in chosen and not self.settings["output_chosen"]:
+                project.build.output = output
+            self.autosave()
+        self.pages[OUTPUT].show_recommendation()
+        if self.step == SUMMARY:
+            self.pages[SUMMARY].show_recommendation()
+
+    def suggested(self, rec=None):
+        return recommendation.suggested(rec or self.rec, self.project, self.settings["output_chosen"])
+
+    def use_recommendation(self):
+        if not self.rec:
+            return
+        self.project.build.profile, self.project.build.output = self.suggested()
+        self.invalidate()
+        self.go(self.step)
 
     def autosave(self):
         if not (self.project and self.project_path):
@@ -239,11 +297,28 @@ class MainWindow(QMainWindow):
             self.close()
 
     def show_error(self, title: str, message: str, details: str = ""):
+        log.error("%s: %s\n%s", title, message, details)
+        files = [h.baseFilename for h in log.handlers if isinstance(h, logging.FileHandler)
+                 and Path(h.baseFilename).name == "dvdreamcast.log"]
+        if files:
+            message += f"\n\nThe log file is {files[0]}"
         box = QMessageBox(QMessageBox.Icon.Warning, title, message, QMessageBox.StandardButton.Ok, self)
         box.setTextFormat(Qt.TextFormat.PlainText)
         if details:
             box.setDetailedText(details)
         box.exec()
+
+    def ask_split(self, discs: int) -> str:
+        """"split", "one" or "" (stay)."""
+        text = "\n\n".join(self.pages[SUMMARY].split_text)
+        box = QMessageBox(QMessageBox.Icon.Warning, f"This needs {discs} discs", text,
+                          QMessageBox.StandardButton.NoButton, self)
+        many = box.addButton(f"Make {discs} discs", QMessageBox.ButtonRole.AcceptRole)
+        one = box.addButton("Use one disc instead (Balanced)", QMessageBox.ButtonRole.ActionRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.exec()
+        return "split" if box.clickedButton() is many else "one" if box.clickedButton() is one else ""
 
     def confirm(self, title: str, text: str, yes: str, no: str) -> bool:
         box = QMessageBox(QMessageBox.Icon.Question, title, text, QMessageBox.StandardButton.NoButton, self)

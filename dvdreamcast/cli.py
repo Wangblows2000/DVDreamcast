@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse, dataclasses, json, logging, signal, sys, threading, traceback
 from pathlib import Path
 from dvdreamcast import __version__, model, report
-from dvdreamcast.gui import backend as bk
+from dvdreamcast.gui import backend as bk, recommendation
 
 OK, ERROR, USAGE, FAILED, CANCELLED = 0, 1, 2, 3, 130
 
@@ -41,11 +41,14 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--audio-rate", type=int, choices=(22050, 32000, 44100))
     g.add_argument("--deinterlace", choices=("auto", "on", "off"))
     g.add_argument("--name", help="name of the output files")
+    g.add_argument("--no-fill", action="store_true", help="do not fill the disc completely (smaller image files)")
 
     e = sub.add_parser("estimate", help="show size, disc count and compromises", parents=[choose])
     e.add_argument("--json", action="store_true", help="print the estimate as JSON")
     b = sub.add_parser("build", help="convert and make the disc image", parents=[choose])
     b.add_argument("--out", help="output folder")
+    b.add_argument("--allow-split", action="store_true", help="agree to several discs (maximum quality only) without asking")
+    b.add_argument("--force", action="store_true", help="replace images of the same name in the output folder")
     v = sub.add_parser("validate", help="check a .gdi or .cdi image")
     v.add_argument("image")
     return p
@@ -114,6 +117,8 @@ def apply_options(project, args):
         o.include_menus = False
     if args.single_disc:
         o.allow_multi_disc = False
+    if args.no_fill:
+        o.fill_disc = False
     if args.titles:
         keep = find_titles(project, args.titles)
         for tid, c in o.titles.items():
@@ -142,20 +147,26 @@ def describe(p):
               f"{v.standard} {v.width}x{v.height} {v.aspect}" + (f" - {t.kind_reason}" if t.kind_reason else ""))
         for a in t.audio:
             print(f"        audio {a.index + 1}: {report.track_label(a)} ({report.audio_format(a)})")
+        if len(t.chapters) > 1:
+            print("        chapters at " + ", ".join(f"{n} {report.time_text(c.start_ms)}" for n, c in enumerate(t.chapters, 1)))
         for s in t.subs:
             print(f"        subtitle {s.index + 1}: {report.track_label(s)}")
     for m in p.menus:
         print(f"  {m.id}  menu: {m.name or m.domain}, {len(m.buttons)} buttons")
+        for n, b in enumerate(m.buttons, 1):
+            if b.label:
+                print(f"        button {n}: {b.label}")
     for n in p.source.notes + p.nav.notes:
         print(f"  note: {n}")
 
 
-def show_estimate(e):
+def show_estimate(e, project):
     print(f"{e.output.upper()}: {e.discs} disc(s), {report.size_text(e.total_bytes)} in total, "
           f"{report.size_text(e.capacity_bytes)} per disc")
     for i, b in enumerate(e.disc_bytes, 1):
         print(f"  disc {i}: {report.size_text(b)}")
-    for head, items in (("Changes needed", e.compromises), ("Left out", e.removed), ("Warnings", e.warnings)):
+    for head, items in (("Picture and sound", bk.plan_lines(project, e)), ("Changes needed", e.compromises),
+                        ("Left out", e.removed), ("Warnings", e.warnings + bk.unreported_notes(project, e))):
         if items:
             print(head + ":")
             print("\n".join(f"  - {x}" for x in items))
@@ -163,6 +174,14 @@ def show_estimate(e):
         print(f"Building takes about {report.span_text(e.seconds_estimate)}.")
     if not e.fits:
         print("This selection does not fit. Leave something out, or allow more discs.")
+
+
+def show_recommendation(rec):
+    print("Presets for this DVD:")
+    for (profile, output), r in rec["options"].items():
+        mark = "*" if (profile, output) == (rec["profile"], rec["output"]) else " "
+        print(f" {mark} {profile:9}{output}  {recommendation.describe(r)}" + (f"  ({r['warning']})" if r["warning"] else ""))
+    print(f"Recommended: --profile {rec['profile']} --output {rec['output']}. {rec['why']}")
 
 
 def show_checks(checks) -> bool:
@@ -196,18 +215,33 @@ def run(args, backend, cancel) -> int:
         if args.json:
             print(json.dumps(dataclasses.asdict(est), indent=1))
         else:
-            show_estimate(est)
+            show_estimate(est, project)
+            show_recommendation(recommendation.compute(backend, project))
         return OK if est.fits else FAILED
     out = args.out or project.build.output_dir
     if not out:
         raise Usage("say where to put the disc with --out FOLDER")
     project.build.output_dir = str(Path(out).resolve())
-    Path(out).mkdir(parents=True, exist_ok=True)
     est = backend.estimate(project)
-    show_estimate(est)
+    show_estimate(est, project)
     sys.stdout.flush()
     if not est.fits:
         return FAILED
+    if est.discs > 1:
+        splits = getattr(backend, "splits", None)
+        print("\n".join(bk.split_sentences(project, est.discs, splits(project) if splits else [])
+                        + bk.disc_contents(project, est.plans, est.discs)))
+        sys.stdout.flush()
+        if not args.allow_split:
+            no = f"add --allow-split to make {est.discs} discs, or use --profile balanced or --single-disc for one"
+            if not (sys.stdin and sys.stdin.isatty()):
+                raise Usage(no)
+            if input(f"Make {est.discs} discs? [y/N] ").strip().lower() not in ("y", "yes"):
+                raise Usage(no)
+    old = bk.will_replace(project, est.discs)
+    if old and not args.force:
+        raise Usage("this would replace " + ", ".join(map(str, old)) + " - use --force, --name or another --out")
+    Path(out).mkdir(parents=True, exist_ok=True)
     pr = Progress()
     try:
         result = backend.build(project, bk.work_dir(project), progress=pr, cancel=cancel)

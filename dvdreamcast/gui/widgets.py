@@ -83,9 +83,20 @@ class Choice(Card):
         self.radio = set_name(QRadioButton(title), title)
         self.radio.setAccessibleDescription(text)
         self.radio.setAutoExclusive(False)          # the group does it (each card is its own parent)
-        self.add(self.radio, label(text, "muted"))
+        self.badge = label("Recommended", "good")
+        self.info, self.warning = label(), label("", "warn")
+        self.add(self.radio, self.badge, label(text, "muted"), self.info, self.warning)
+        for w in (self.badge, self.info, self.warning):
+            w.hide()
         self.box.addStretch(1)
         self.radio.toggled.connect(self._mark)
+
+    def advise(self, recommended: bool, info: str, warning: str):
+        for w, text in ((self.badge, "Recommended" if recommended else ""), (self.info, info), (self.warning, warning)):
+            w.setText(text)
+            w.setVisible(bool(text))
+        self.radio.setAccessibleDescription(" ".join(filter(None, (
+            "Recommended." if recommended else "", info, warning))))
 
     def _mark(self, on):
         self.setProperty("selected", on)

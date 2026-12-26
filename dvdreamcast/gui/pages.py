@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QComboBox, QFileDialog,
                                QListWidget, QListWidgetItem, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox,
                                QToolButton, QVBoxLayout, QWidget)
 from dvdreamcast import model, report
-from . import backend as bk
+from . import backend as bk, recommendation
 from .widgets import Card, Check, Choice, breakable, clear, label, set_name
 from .worker import LogRelay, Task
 
@@ -16,9 +16,10 @@ OUTPUTS = (("gdi", "GDI image", "For optical drive emulators such as GDEMU or MO
             "cannot be burned to a normal CD-R."),
            ("cdi", "CDI image", "For burning to an 80 minute CD-R. It needs a console that can start MIL-CDs: most "
             "consoles made before about late 2000 can."))
-PROFILES = (("quality", "Best picture", "The sharpest video. Takes the most space, so long films may need more discs."),
-            ("balanced", "Balanced", "Good picture at a moderate size. The usual choice."),
-            ("content", "Fit more on a disc", "Lower bit rates, to keep everything on as few discs as possible."))
+PROFILES = (("quality", "Maximum quality", "The sharpest video. One disc if possible, several only when one cannot give "
+             "a good picture."),
+            ("balanced", "Balanced", "Always one disc. Good picture; the usual choice."),
+            ("content", "Maximum content", "Always one disc. Lower bit rates, to fit as much as possible."))
 
 
 def button(text, slot, name="", primary=False) -> QPushButton:
@@ -53,6 +54,16 @@ def removed_by_choices(p: model.Project) -> list[str]:
     if p.menus and not p.build.include_menus:
         out.append("The DVD menus")
     return out
+
+
+def expander(text: str, body: str, name: str):
+    """A button that shows more text (keyboard reachable, unlike a tooltip)."""
+    b = set_name(QPushButton(text), name)
+    b.setCheckable(True)
+    more = label(body, "muted")
+    more.hide()
+    b.toggled.connect(more.setVisible)
+    return b, more
 
 
 class Page(QWidget):
@@ -255,9 +266,10 @@ class ReviewPage(Page):
         self.columns: list[QBoxLayout] = []
         self.title_checks: dict[str, Check] = {}
         self.track_checks: dict[tuple, Check] = {}
-        if p.source.notes:
+        notes = list(dict.fromkeys(p.source.notes + p.nav.notes))
+        if notes:
             c = Card("banner")
-            c.add(*[label(n) for n in p.source.notes])
+            c.add(label("Differences from the DVD", "h2"), *[label(n) for n in notes])
             self.lay.addWidget(c)
         main = [t for t in p.titles if t.kind != "extra"]
         extras = [t for t in p.titles if t.kind == "extra"]
@@ -283,6 +295,11 @@ class ReviewPage(Page):
                  label(f"{report.time_text(t.duration_ms)}  ·  {len(t.chapters)} chapter{'s' * (len(t.chapters) != 1)}  ·  "
                        f"{v.standard} {v.aspect}" + (f"  ·  {t.angles} camera angles (the first is used)"
                                                      if t.angles > 1 else "")))
+        if len(t.chapters) > 1:
+            b, more = expander("Chapters", "\n".join(f"{n}.  {report.time_text(c.start_ms)}  {c.name}".rstrip()
+                                                     for n, c in enumerate(t.chapters, 1)), f"Chapter times of {t.name}")
+            card.box.addLayout(row(b))
+            card.add(more)
         body = QWidget()
         cols = QBoxLayout(self._direction(), body)
         self.columns.append(cols)
@@ -343,6 +360,11 @@ class ReviewPage(Page):
             cell.addWidget(pic)
             cell.addWidget(label(f"{m.name or 'Menu'}\n{len(m.buttons)} button{'s' * (len(m.buttons) != 1)}"
                                  + (f", {report.lang_name(m.lang)}" if m.lang else "")))
+            if any(b.label for b in m.buttons):
+                b, more = expander("Buttons", "\n".join(f"{k}. {x.label}" for k, x in enumerate(m.buttons, 1)),
+                                   f"Where the buttons of {m.name or m.id} lead")
+                cell.addLayout(row(b))
+                cell.addWidget(more)
             cell.addStretch(1)
             grid.addLayout(cell, n // across, n % across)
         card.box.addLayout(grid)
@@ -403,6 +425,11 @@ class OutputPage(Page):
                 c.radio.toggled.connect(lambda on, f=field, k=key: on and self._set(f, k))
             self.groups.append(group)
             self.lay.addLayout(line)
+        self.why = label("Working out what suits this DVD…", "muted")
+        self.use = button("Use the recommendation", win.use_recommendation)
+        self.lay.addWidget(self.why)
+        self.lay.addLayout(row(self.use))
+        self.use.hide()
         self.lay.addWidget(label("Output", "h2"))
         self.folder = set_name(QLineEdit(), "Output folder")
         self.folder.textEdited.connect(lambda s: self._set("output_dir", s.strip()))
@@ -450,8 +477,11 @@ class OutputPage(Page):
             adv.addRow(title, c)
         self.multi = Check("Use more than one disc if it does not fit", True)
         self.multi.toggled.connect(lambda on: self._set("allow_multi_disc", on))
+        self.fill = Check("Fill the disc completely", True)
+        self.fill.toggled.connect(lambda on: self._set("fill_disc", on))
         self.advanced.box.addLayout(adv)
-        self.advanced.add(self.multi)
+        self.advanced.add(self.multi, self.fill, label("Uses the space left over, so every disc is written to its full "
+                                                       "size. Turn it off for smaller files.", "muted"))
         self.lay.addWidget(self.advanced)
         self.advanced.hide()
         self.lay.addStretch(1)
@@ -473,7 +503,49 @@ class OutputPage(Page):
         for field, c in self.combos.items():
             c.setCurrentIndex(max(0, c.findData(getattr(o, field))))
         self.multi.setChecked(o.allow_multi_disc)
+        self.multi.setVisible(o.profile == "quality")
+        self.fill.setChecked(getattr(o, "fill_disc", True))
         self.loading = False
+        self.win.recommend()
+        self.show_recommendation()
+
+    def show_recommendation(self):
+        rec, p = self.win.rec, self.win.project
+        if not p:
+            return
+        o = p.build
+        current = self.win.rec_key == recommendation.key(p)
+        for profile, _, _ in PROFILES:
+            row_ = rec and current and rec["options"].get((profile, o.output))
+            if row_:
+                warning = row_["warning"]
+                if row_.get("needs_split"):
+                    warning = f"WILL BE SPLIT OVER {row_['discs']} DISCS. You have to change the disc while watching."
+                self.choices[profile].advise((profile, o.output) == self.win.suggested(),
+                                             recommendation.describe(row_), warning)
+            else:
+                self.choices[profile].advise(False, "", "")
+        for output, _, _ in OUTPUTS:
+            self.choices[output].advise(bool(rec) and output == self.win.suggested()[1], "", "")
+        if not (rec and current):
+            self.why.setText("Working out what suits this DVD…")
+            self.use.hide()
+            return
+        advised = self.win.suggested()
+        best = dict((k, t) for k, t, _ in PROFILES)[advised[0]]
+        why = rec["why"] if advised == (rec["profile"], rec["output"]) else ""
+        self.why.setText(f"Recommended for this DVD: {best}, {advised[1].upper()}. {why}")
+        self.use.setVisible((o.profile, o.output) != advised)
+        self.multi.setVisible(o.profile == "quality")          # only this preset ever splits
+        for c in self.choices.values():
+            c.radio.blockSignals(True)
+        for k in (o.output, o.profile):
+            if k in self.choices:
+                self.choices[k].radio.setChecked(True)
+        for c in self.choices.values():
+            c.radio.blockSignals(False)
+        for c in self.choices.values():
+            c._mark(c.radio.isChecked())
 
     def _spin(self, field, value, lo, step):
         if value and (value < lo or (step == 16 and value % 16)):
@@ -486,11 +558,19 @@ class OutputPage(Page):
         if self.loading or not self.win.project:
             return
         setattr(self.win.project.build, field, value)
+        if field in ("output", "profile"):
+            chosen = self.win.project.extra.setdefault("chosen", [])
+            if field not in chosen:
+                chosen.append(field)
+            if field == "output":
+                self.win.settings["output_chosen"] = True
         if field in ("output", "profile", "cdr_minutes"):
             self.win.settings[field] = value
         if field == "output_dir":
             self.win.settings[field] = value
         self.win.invalidate()
+        self.multi.setVisible(self.win.project.build.profile == "quality")
+        self.show_recommendation()
 
     def browse(self):
         d = QFileDialog.getExistingDirectory(self, "Choose the output folder", self.folder.text())
@@ -520,14 +600,35 @@ class SummaryPage(Page):
 
     def enter(self, previous):
         clear(self.lay)
-        self.estimate, self.accept = None, None
+        self.estimate, self.accept, self.advice = None, None, None
         self.lay.addWidget(label("Working out sizes…", "muted"))
         snapshot = model.Project.from_json(self.win.project.to_json())     # the thread gets its own copy
         backend = self.win.backend
-        task = self.task = Task(lambda t: backend.estimate(snapshot), self)
+        def work(_):
+            e = backend.estimate(snapshot)
+            splits = getattr(backend, "splits", None)
+            return e, splits(snapshot) if splits and e.fits and e.discs > 1 else []
+        self.split_text: list[str] = []
+        task = self.task = Task(work, self)
         task.succeeded.connect(lambda e, t=task: t is self.task and self._show(e))
         task.failed.connect(lambda m, d, c, t=task: t is self.task and self._failed(m, d))
         self.win.start(task)
+        self.win.recommend()
+
+    def show_recommendation(self):
+        """A warning at the top when the current choice is a bad idea for this disc."""
+        rec, p = self.win.rec, self.win.project
+        if not (rec and self.estimate and self.win.rec_key == recommendation.key(p)) or self.advice is None:
+            return
+        clear(self.advice)
+        mine = rec["options"].get((p.build.profile, p.build.output))
+        if mine and mine["warning"]:
+            self.advice.addWidget(label(mine["warning"], "warn"))
+            advised = self.win.suggested()
+            if (p.build.profile, p.build.output) != advised:
+                best = dict((k, t) for k, t, _ in PROFILES)[advised[0]]
+                self.advice.addWidget(label(f"Recommended instead: {best}, {advised[1].upper()}."))
+                self.advice.addLayout(row(button("Use the recommendation", self.win.use_recommendation)))
 
     def _failed(self, message, details):
         clear(self.lay)
@@ -535,20 +636,29 @@ class SummaryPage(Page):
         self.lay.addStretch(1)
         self.win.show_error("The size could not be worked out", message, details)
 
-    def _show(self, e):
+    def _show(self, result):
+        e, points = result
         clear(self.lay)
         self.estimate = e
         p = self.win.project
         kind = "GDI" if e.output == "gdi" else "CD-R (CDI)"
         head = label(f"{e.discs} {kind} disc{'s' * (e.discs != 1)}, {report.size_text(e.total_bytes)} in total", "h2")
         self.lay.addWidget(head)
+        if e.fits and e.discs > 1:
+            self.split_text = bk.split_sentences(p, e.discs, points)
+            notice = Card("banner")
+            notice.add(label(self.split_text[0], "h2"), *[label(x, "warn") for x in self.split_text[1:]],
+                       *[label(x) for x in bk.disc_contents(p, e.plans, e.discs)])
+            self.lay.addWidget(notice)
+        self.advice = QVBoxLayout()
+        self.lay.addLayout(self.advice)
         if not e.fits:
             self.lay.addWidget(label("This does not fit. Go back and leave something out, choose “Fit more on a disc”, "
                                      "or allow more discs in the advanced settings.", "bad"))
         cap = e.capacity_bytes
         for i, n in enumerate(e.disc_bytes, 1):
             pct = 100 * n / cap if cap else 0
-            text = f"Disc {i}: {report.size_text(n)} of {report.size_text(cap)} ({pct:.0f} %)" \
+            text = f"Disc {i}: {report.size_text(n)} of video, sound and menus, {pct:.0f} % of {report.size_text(cap)}" \
                    + (" - too much" if pct > 100 else "")
             bar = set_name(QProgressBar(), text)
             bar.setRange(0, 1000)
@@ -556,27 +666,33 @@ class SummaryPage(Page):
             bar.setTextVisible(False)
             self.lay.addWidget(label(text))
             self.lay.addWidget(bar)
-            if e.discs > 1:
-                names = [x.name + (" (part)" if len(x.discs) > 1 else "") for x in e.plans
-                         if i in x.discs and x.id in p.build.titles]
-                self.lay.addWidget(label("On this disc: " + ", ".join(names), "muted"))
+        if getattr(p.build, "fill_disc", True) and e.fits:
+            self.lay.addWidget(label("The rest of each disc is filled up, so its full size is used.", "muted"))
         if e.seconds_estimate:
             self.lay.addWidget(label(f"Building takes about {report.span_text(e.seconds_estimate)} on this computer."))
         removed = list(e.removed) or removed_by_choices(p)
-        for heading, items in (("What will be different from the DVD", e.compromises),
-                               ("Please note", e.warnings), ("Not on the disc", removed)):
+        notes = bk.unreported_notes(p, e)
+        please = list(e.warnings)
+        old = bk.will_replace(p, e.discs) if e.fits else []
+        if old:
+            please.insert(0, "Files that are already there will be replaced: " + ", ".join(map(str, old)))
+        planned = bk.plan_lines(p, e)
+        for heading, items in (("What will be different from the DVD", e.compromises + notes),
+                               ("Please note", please), ("Not on the disc", removed),
+                               ("Planned picture and sound", planned)):
             if items:
                 card = Card()
                 card.add(label(heading, "h2"), *[label(f"•  {x}") for x in items])
                 self.lay.addWidget(card)
-        if not e.compromises and not removed:
-            self.lay.addWidget(label("Everything on the DVD is kept.", "good"))
+        if not (e.compromises or removed or notes):
+            self.lay.addWidget(label("No title, track or menu that was found is left out.", "good"))
         if removed:
             self.accept = Check("I understand that the things listed under “Not on the disc” will be missing", False)
             self.accept.toggled.connect(lambda _: self.win.refresh())
             self.lay.addWidget(self.accept)
         self.lay.addStretch(1)
         self.win.refresh()
+        self.show_recommendation()
 
 
 class BuildPage(Page):
@@ -730,6 +846,10 @@ class BuildPage(Page):
         self.step.setText("" if cancelled else breakable(message))
         if not cancelled:
             self.log.appendPlainText(details)
+            logfile = bk.work_dir(self.win.project) / "build.log"
+            if logfile.is_file():
+                details = f"Build log: {logfile}\n\n{details}"
+                self.log.appendPlainText(f"Build log: {logfile}")
         self.resume_button.show()
         self.win.refresh()
         if not cancelled and not self.win.closing:
@@ -762,10 +882,11 @@ class ResultPage(Page):
             card.add(label(f"To play it: burn {'each .cdi file to its own CD-R' if several else 'the .cdi file to a CD-R'} "
                            "with a program that understands CDI images."))
         if several:
-            ids = {t.id for t in project.titles}
-            for i in range(1, len(r.images) + 1):
-                names = [x.name + (" (part)" if len(x.discs) > 1 else "") for x in r.plans if i in x.discs and x.id in ids]
-                card.add(label(f"Disc {i}: " + ", ".join(names)))
+            card.add(label(f"Split over {len(r.images)} discs. You will be asked to change discs.", "h2"),
+                     *[label(x) for x in bk.disc_contents(project, r.plans, len(r.images))])
+        cap = r.estimate.capacity_bytes
+        for i, n in enumerate(r.actual_bytes if cap else [], 1):
+            card.add(label(f"Disc {i} content: {report.size_text(n)}, {100 * n / cap:.0f} % of the disc."))
         for head, items in (("Changed", r.modified), ("Left out", r.removed), ("Not supported", r.unsupported)):
             if items:
                 card.add(label(f"{head}: " + "; ".join(items)))
