@@ -1,5 +1,5 @@
 """Boot both image types in headless Flycast with a KallistiOS program that reads files from /cd and prints CRCs.
-Skipped without the toolchain and emulator. The real BIOS run needs DVDC_DC_BIOS (default ~/dc_bios.bin)."""
+Skipped without the toolchain and emulator. Runs use the HLE BIOS with full framebuffer emulation (tools/emu.py enforces it)."""
 import os, random, shutil, subprocess, sys, zlib
 from pathlib import Path
 import pytest
@@ -8,7 +8,6 @@ from dvdreamcast import image
 ROOT = Path(__file__).resolve().parent.parent
 ENV = Path("/opt/toolchains/kos/environ.sh")
 FE = Path(os.path.expanduser("~/.cache/dvdreamcast/flycast-headless"))
-BIOS = Path(os.environ.get("DVDC_DC_BIOS", os.path.expanduser("~/dc_bios.bin")))
 pytestmark = pytest.mark.skipif(os.name != "posix" or not ENV.exists() or not FE.exists(),
                                 reason="needs the Dreamcast toolchain and the headless emulator")
 
@@ -49,21 +48,12 @@ def images(tmp_path_factory):
     shutil.rmtree(d, ignore_errors=True)
 
 
-@pytest.mark.parametrize("bios", ["hle", "real"])
 @pytest.mark.parametrize("kind", ["gdi", "cdi"])
-def test_boots(images, tmp_path, kind, bios):
+def test_boots(images, tmp_path, kind):
     sys.path.insert(0, str(ROOT / "tools"))
     import emu
-    opts, system = [], None
-    if bios == "real":
-        if not BIOS.exists():
-            pytest.skip("no Dreamcast BIOS")
-        system = str(tmp_path / "system")
-        os.makedirs(system + "/dc")
-        shutil.copy(BIOS, system + "/dc/dc_boot.bin")
-        opts = ["reicast_hle_bios=disabled"]
     out = str(tmp_path / "run")
-    emu.run(str(images[kind]), out, ["S 3000 s IMGTEST done", "X"], fields=4000, wall=90, system=system, opts=opts)
+    emu.run(str(images[kind]), out, ["S 3000 s IMGTEST done", "X"], fields=4000, wall=90)
     serial = Path(out, "serial.txt").read_text(errors="replace")
     for name, data in DATA.items():
         assert f"CRC /cd/{name} {len(data)} {zlib.crc32(data):08x}" in serial, serial[-2000:]

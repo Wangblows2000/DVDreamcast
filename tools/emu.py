@@ -6,12 +6,15 @@ usage: emu.py CONTENT(.gdi|.cdi|.elf) OUTDIR [--script FILE | --step LINE]... [-
 Steps (one per line): F n = run n fields | B mask lx ly lt rt = pad state | S tmo s|r TEXT = wait for a serial line
   | P name = PNG of the picture | L text = log mark | X = stop | press NAME [hold] = press and release (sugar)
 Pad names: A B X Y START UP DOWN LEFT RIGHT LT RT.  Output: serial.txt, *.png, audio.wav, input.log, harness.txt.
-Exit 0 when every step ran. Uses the machine-wide emulator slots shared with other projects on this machine."""
+Always HLE BIOS + full framebuffer emulation. Exit 0 when every step ran. Uses the machine-wide emulator slots shared with other projects on this machine."""
 import fcntl, os, shutil, subprocess, sys, time
 HOME = os.path.expanduser('~')
 FE = os.environ.get('DVDC_FLYCAST_FE', HOME + '/.cache/dvdreamcast/flycast-headless')
 CORE = os.environ.get('DVDC_FLYCAST_CORE', HOME + '/Downloads/saturncast-linux-x64/flycast-keep')
 MASK = {'A': 1, 'X': 2, 'START': 8, 'UP': 0x10, 'DOWN': 0x20, 'LEFT': 0x40, 'RIGHT': 0x80, 'B': 0x100, 'Y': 0x200}
+
+FIXED_OPTS = ['reicast_hle_bios=enabled', 'reicast_emulate_framebuffer=enabled']
+FIXED = [x.split('=')[0] for x in FIXED_OPTS]
 
 def expand(lines):
     out = []
@@ -41,7 +44,10 @@ def run(content, out, steps, fields=36000, wall=110, core=CORE, system=None, opt
     shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
     system = system or os.path.join(out, 'system'); os.makedirs(os.path.join(system, 'dc'), exist_ok=True)
     sf = os.path.join(out, 'steps'); open(sf, 'w').write('\n'.join(expand(steps)) + '\n')
-    o = ['reicast_hle_bios=enabled', 'reicast_threaded_rendering=disabled', 'reicast_emulate_framebuffer=enabled',
+    # Project rule: every run uses the HLE BIOS and full framebuffer emulation (otherwise hardware faults can stay hidden).
+    for x in opts:
+        if x.split('=')[0] in FIXED and x not in FIXED_OPTS: sys.exit('emu.py: %s is not allowed, runs must use %s' % (x, ' '.join(FIXED_OPTS)))
+    o = [*FIXED_OPTS, 'reicast_threaded_rendering=disabled',
          'reicast_internal_resolution=640x480', 'reicast_analog_stick_deadzone=0%', 'reicast_trigger_deadzone=0%', *opts]
     cmd = [FE, '--core', os.path.join(core, 'flycast_libretro.so'), '--content', os.path.abspath(content), '--out', os.path.abspath(out),
            '--system', os.path.abspath(system), '--fields', str(fields), '--wall-limit', str(wall), '--input', os.path.abspath(sf)]

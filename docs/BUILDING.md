@@ -75,7 +75,7 @@ Some tests are skipped when something is missing:
 | GUI tests | PySide6 (run offscreen) |
 | real-disc analysis test | `DVDC_TEST_ISO` (default `~/nanacast.iso`, not in the repository) |
 | comparison with KOS tools | KallistiOS `scramble` and `makeip` |
-| image boot test (`tests/test_image_boot.py`) | Linux, KallistiOS, headless Flycast; `DVDC_DC_BIOS` for the real-BIOS runs |
+| image boot test (`tests/test_image_boot.py`) | Linux, KallistiOS, headless Flycast (HLE BIOS, full framebuffer emulation) |
 
 `DVDC_SHOTS=folder` makes the GUI tests save screenshots.
 
