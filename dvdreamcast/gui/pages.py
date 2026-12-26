@@ -16,10 +16,10 @@ OUTPUTS = (("gdi", "GDI image", "For optical drive emulators such as GDEMU or MO
             "cannot be burned to a normal CD-R."),
            ("cdi", "CDI image", "For burning to an 80 minute CD-R. It needs a console that can start MIL-CDs: most "
             "consoles made before about late 2000 can."))
-PROFILES = (("quality", "Maximum quality", "The sharpest video. One disc if possible, several only when one cannot give "
-             "a good picture."),
-            ("balanced", "Balanced", "Always one disc. Good picture; the usual choice."),
-            ("content", "Maximum content", "Always one disc. Lower bit rates, to fit as much as possible."))
+PROFILES = (("quality", "Maximum quality", "The sharpest video. Several discs only if one disc cannot give an acceptable "
+             "picture."),
+            ("balanced", "Balanced", "Always one disc. Refuses when the picture would be poor."),
+            ("content", "Maximum content", "Always one disc. Keeps everything, whatever the quality."))
 
 
 def button(text, slot, name="", primary=False) -> QPushButton:
@@ -521,12 +521,16 @@ class OutputPage(Page):
                 warning = row_["warning"]
                 if row_.get("needs_split"):
                     warning = f"WILL BE SPLIT OVER {row_['discs']} DISCS. You have to change the disc while watching."
-                self.choices[profile].advise((profile, o.output) == self.win.suggested(),
-                                             recommendation.describe(row_), warning)
+                same = recommendation.same_as(rec, profile, o.output)
+                info = recommendation.describe(row_)
+                if same:
+                    names = dict((k, t) for k, t, _ in PROFILES)
+                    info += f"\nSame result as {' and '.join(names[x] for x in same)} for this DVD."
+                self.choices[profile].advise((profile, o.output) == self.win.suggested(), info, warning)
             else:
                 self.choices[profile].advise(False, "", "")
         for output, _, _ in OUTPUTS:
-            self.choices[output].advise(bool(rec) and output == self.win.suggested()[1], "", "")
+            self.choices[output].advise(bool(rec) and output == rec["output"], "", "")
         if not (rec and current):
             self.why.setText("Working out what suits this DVD…")
             self.use.hide()
@@ -534,7 +538,8 @@ class OutputPage(Page):
         advised = self.win.suggested()
         best = dict((k, t) for k, t, _ in PROFILES)[advised[0]]
         why = rec["why"] if advised == (rec["profile"], rec["output"]) else ""
-        self.why.setText(f"Recommended for this DVD: {best}, {advised[1].upper()}. {why}")
+        self.why.setText(f"Recommended for this DVD: {best}, {advised[1].upper()}. {why}" if why else
+                         f"Recommended for a {advised[1].upper()}: {best}. For this DVD overall: {rec['output'].upper()}.")
         self.use.setVisible((o.profile, o.output) != advised)
         self.multi.setVisible(o.profile == "quality")          # only this preset ever splits
         for c in self.choices.values():
@@ -653,8 +658,9 @@ class SummaryPage(Page):
         self.advice = QVBoxLayout()
         self.lay.addLayout(self.advice)
         if not e.fits:
-            self.lay.addWidget(label("This does not fit. Go back and leave something out, choose “Fit more on a disc”, "
-                                     "or allow more discs in the advanced settings.", "bad"))
+            more = ", or allow more discs in the advanced settings" if p.build.profile == "quality" else \
+                   ", or choose another preset"
+            self.lay.addWidget(label(f"This does not fit, so it cannot be built. Go back and leave something out{more}.", "bad"))
         cap = e.capacity_bytes
         for i, n in enumerate(e.disc_bytes, 1):
             pct = 100 * n / cap if cap else 0

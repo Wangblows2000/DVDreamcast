@@ -2,7 +2,7 @@
 from __future__ import annotations
 import logging, shutil, tempfile
 from pathlib import Path
-from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtCore import QByteArray, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QFileDialog, QHBoxLayout, QMainWindow, QMessageBox,
                                QPushButton, QStackedWidget, QVBoxLayout, QWidget)
@@ -111,7 +111,7 @@ class MainWindow(QMainWindow):
                 if answer == "one":
                     chosen = self.project.extra.setdefault("chosen", [])
                     chosen += [] if "profile" in chosen else ["profile"]
-                    self.project.build.profile = "balanced"
+                    self.project.build.profile = self.one_disc() or "balanced"
                     self.invalidate()
                     self.go(SUMMARY)
                 if answer != "split":
@@ -126,7 +126,7 @@ class MainWindow(QMainWindow):
         page.enter(previous)
         self.refresh()
         if self.isVisible():
-            page.focus_first()
+            QTimer.singleShot(0, page.focus_first)       # new widgets are only shown after this
 
     def refresh(self):
         """Titles, rail and footer buttons for the current page."""
@@ -308,17 +308,22 @@ class MainWindow(QMainWindow):
             box.setDetailedText(details)
         box.exec()
 
+    def one_disc(self):
+        return recommendation.one_disc_preset(self.rec, self.project.build.output)
+
     def ask_split(self, discs: int) -> str:
         """"split", "one" or "" (stay)."""
         text = "\n\n".join(self.pages[SUMMARY].split_text)
         box = QMessageBox(QMessageBox.Icon.Warning, f"This needs {discs} discs", text,
                           QMessageBox.StandardButton.NoButton, self)
         many = box.addButton(f"Make {discs} discs", QMessageBox.ButtonRole.AcceptRole)
-        one = box.addButton("Use one disc instead (Balanced)", QMessageBox.ButtonRole.ActionRole)
+        other = self.one_disc()
+        one = other and box.addButton(f"Use one disc instead ({'Balanced' if other == 'balanced' else 'Maximum content'})",
+                                      QMessageBox.ButtonRole.ActionRole)
         cancel = box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(cancel)
         box.exec()
-        return "split" if box.clickedButton() is many else "one" if box.clickedButton() is one else ""
+        return "split" if box.clickedButton() is many else "one" if one and box.clickedButton() is one else ""
 
     def confirm(self, title: str, text: str, yes: str, no: str) -> bool:
         box = QMessageBox(QMessageBox.Icon.Question, title, text, QMessageBox.StandardButton.NoButton, self)

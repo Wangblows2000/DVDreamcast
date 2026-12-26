@@ -27,6 +27,24 @@ def suggested(rec, project, output_chosen: bool) -> tuple[str, str]:
     return rec["profile"], rec["output"]
 
 
+def same_as(rec, profile: str, output: str) -> list[str]:
+    """The other presets that give the same disc for this DVD."""
+    mine = rec["options"].get((profile, output))
+    if not mine or not mine["fits"]:
+        return []
+    said = mine.get("same_as")
+    if said is not None:
+        return [x[0] if isinstance(x, tuple) else x for x in ([said] if isinstance(said, str) else said) if x]
+    what = ("discs", "disc_bytes", "width", "height", "kbps", "audio_rate")
+    return [p for p in PROFILES if p != profile and (r := rec["options"].get((p, output))) and r["fits"]
+            and all(r.get(k) == mine.get(k) for k in what)]
+
+
+def one_disc_preset(rec, output: str) -> str | None:
+    """The preset to offer instead of splitting."""
+    return next((p for p in ("balanced", "content") if not rec or rec["options"][p, output]["fits"]), None)
+
+
 def describe(row) -> str:
     """One line about what a choice gives for this disc."""
     if not row["fits"]:
