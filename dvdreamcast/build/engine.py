@@ -13,7 +13,7 @@ from ..results import BuildResult, Check, MediaPlan, TrackResult
 from . import BuildError, Cancelled, dcv, manifest, plan
 
 log = logging.getLogger("dvdreamcast")
-ENGINE = 1                                           # raise when the same settings give different streams
+ENGINE = 2                                           # raise when the same settings give different streams
 CODEC = {"ac3": "AC3", "dts": "DTS", "lpcm": "LPCM", "mp2": "MPEG audio"}
 CHANNELS = {1: "mono", 2: "stereo", 6: "5.1", 7: "6.1", 8: "7.1"}
 
@@ -321,7 +321,7 @@ class _Build:
                                                    [tuple(map(img, b)) for b in d["buttons"]]), say
         else:
             part = f.with_name(f.stem + ".part.DCV")
-            r = self.named(f"Menu \"{name}\"", menu_conv.convert,self.iso, m, n, size, fps, k, self.cache.dir, part, self.p.project_id, self.b.deinterlace,
+            r = self.named(f"Menu \"{name}\"", menu_conv.convert,self.iso, m, n, size, fps, k, self.cache.dir, part, 0, self.b.deinterlace,
                                   lambda x, _: self.prog("n" + m.id, x * 0.9, f"Menu \"{name}\""), self.cancel)
             facts.write_text(json.dumps([asdict(r[0]), r[1]], default=lambda b: base64.b64encode(b).decode()), encoding="utf-8")
             self.cache.done(part, f)
@@ -407,7 +407,7 @@ class _Build:
             self.prog("m" + t.id, i / len(j.parts), f"{t.name}: writing the stream")
             f = self.streams / f"T{j.number:03d}_{i + 1:02d}.DCV"
             r = dcv.write(f, j.m1v, width=self.sizes[t.id][0], height=self.sizes[t.id][1], fps_num=it.fps.numerator,
-                          fps_den=it.fps.denominator, aspect=int(t.video.aspect == "16:9"), project_id=self.p.project_id,
+                          fps_den=it.fps.denominator, aspect=int(t.video.aspect == "16:9"), project_id=0,
                           start_ms=self.ms(j, a), audio=[adpcm.blocks_of_wav(w[i], c) for w, c in zip(j.tracks, j.channels)],
                           audio_rate=rate if j.tracks else 0, subs=j.subs, chapter_frames=it.cuts, frames=(a, b), gops=j.gops,
                           cancel=self.cancel)

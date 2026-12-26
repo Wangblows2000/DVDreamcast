@@ -154,7 +154,7 @@ typedef struct { uint16_t w, h; uint16_t palette[16]; /* uint8_t rle[] */ } dci_
 typedef struct {
     uint32_t magic;
     uint16_t ver_major, ver_minor;
-    uint32_t project_id;
+    uint32_t project_id;       /* 0: not checked (the number of the set is only known when all streams are done) */
     uint16_t width, height;                 /* coded size, multiples of 16, width <= 640, height <= 480 */
     uint32_t fps_num, fps_den;              /* constant frame rate */
     uint32_t frame_count, chunk_count;
