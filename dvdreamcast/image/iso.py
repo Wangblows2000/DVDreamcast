@@ -80,15 +80,30 @@ def metadata(entries, base: int, title: str, sectors: int, system_area: bytes = 
     return bytes(meta)
 
 
-def write_track(out, entries, base, title, sectors, system_area, encode, stored_size, progress):
+def write_track(out, entries, base, title, sectors, system_area, encode, stored_size, progress,
+                filler=None):
     """Stream one data track into `out` at its current position. encode(user_bytes) turns whole 2048-byte sectors
     into the stored form of stored_size bytes per sector. Files are written first (computing CRCs), then the
-    metadata is written into the space reserved at the start."""
+    metadata is written into the space reserved at the start. filler(out, n) skips n unused sectors; without it they are
+    written as zeros."""
+    empty = encode(bytes(CHUNK))
+
+    def gap(n):
+        while n:
+            k = n if filler else min(CHUNK // SEC, n)
+            if filler:
+                filler(out, k)
+            else:
+                out.write(empty[:k * stored_size])
+            progress.step(k * SEC, "Filling the disc")
+            n -= k
     start = out.tell()
     out.write(bytes(DATA_START * stored_size))
     pos = DATA_START
     for e in entries:
-        assert e.rel == pos
+        assert e.rel >= pos
+        gap(e.rel - pos)
+        pos = e.rel
         left, crc = e.size, 0
         with e.open() as f:
             while left:
@@ -107,11 +122,9 @@ def write_track(out, entries, base, title, sectors, system_area, encode, stored_
             if f.read(1):
                 raise ImageError(f"{e.name} grew while the image was written")
         e.crc = crc
-    while pos < sectors:
-        k = min(CHUNK // SEC, sectors - pos)
-        out.write(encode(bytes(k * SEC)))
-        pos += k
+    gap(sectors - pos)
     end = out.tell()
+    out.truncate(end)                               # the last sectors may have been skipped only
     out.seek(start)
     out.write(encode(metadata(entries, base, title, sectors, system_area)))
     out.seek(end)

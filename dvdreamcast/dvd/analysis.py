@@ -118,12 +118,43 @@ def _title(disc, plan, tid, fallback_no) -> Title:
     return t
 
 
-def _inspect_title(im, t: Title, known: dict):
-    """Real frame size, scan type and channel counts from samples of the video data."""
-    pieces = probe.sample_title(im, t.cells)
+def _sample_title(path, cells):
+    """(headers, content check) from samples of the video data; opens the file itself to run beside others."""
+    with Image(path, find_files=False) as im:
+        pieces = probe.sample_title(im, cells, 5 if sum(c.duration_ms for c in cells) >= 120000 else 3)
     s = probe.Sample()
     for d in pieces:
         probe.inspect(d, s)
+    return s, probe.idet(pieces)
+
+
+def _inspect_titles(im, titles, check, progress):
+    """Real frame size, scan type and channel counts of every title, each from its own pictures."""
+    with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+        jobs, runs = {}, []
+        for t in titles:                           # the same material twice needs one look
+            k = tuple((c.first_sector, c.last_sector) for c in t.cells)
+            if k not in jobs:
+                jobs[k] = pool.submit(_sample_title, im.path, t.cells)
+            runs.append(jobs[k])
+        try:
+            for i, (t, r) in enumerate(zip(titles, runs)):
+                progress(0.5 + 0.25 * i / len(titles), f"Looking at {t.name}")
+                while True:
+                    check()
+                    try:
+                        s, idet = r.result(0.3)
+                        break
+                    except TimeoutError:
+                        if r.done():
+                            raise
+                _apply_sample(t, s, idet)
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
+
+def _apply_sample(t: Title, s, i):
     v = t.video
     if s.width in (720, 704, 352) and s.height in (576, 480, 288, 240):
         v.width, v.height = s.width, s.height
@@ -134,13 +165,6 @@ def _inspect_title(im, t: Title, known: dict):
     for a in t.audio:
         if a.stream_id in s.ac3:
             a.channels, a.sample_rate = s.ac3[a.stream_id]
-    # content check with ffmpeg: up to 6 long titles of a title set; the first one speaks for the others and the short ones
-    done = known.setdefault(t.vts, [])
-    if done and (t.duration_ms < 120000 or len(done) >= 6):
-        i = done[0]
-    else:
-        i = probe.idet(pieces)
-        done.append(i)
     v.scan, film = probe.scan_type(s, i, v.standard == "PAL")
     v.film_fps |= film
     if i and i.crop and v.aspect == "4:3":
@@ -274,11 +298,7 @@ def _analyze(im, progress, cancel) -> Project:
         pr.titles.append(_title(disc, t, title_ids[id(t)], spare))
     if not pr.titles:
         raise DvdError("The disc has no playable title.")
-    known: dict = {}
-    for i, t in enumerate(pr.titles):
-        check()
-        progress(0.5 + 0.25 * i / len(pr.titles), f"Looking at {t.name}")
-        _inspect_title(im, t, known)
+    _inspect_titles(im, pr.titles, check, progress)
 
     segs: dict = {}
     for n in raws:

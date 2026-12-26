@@ -4,7 +4,8 @@ followed by the session/track descriptor and the 8-byte trailer (version, descri
 from __future__ import annotations
 import os, struct
 from pathlib import Path
-from .common import (SEC, BOOT, CHUNK, CD_DATA_LBA, CD_PREGAP, CD_POSTGAP, ImageError, Progress, plan)
+from .common import (SEC, BOOT, CHUNK, CD_DATA_LBA, CD_PREGAP, CD_POSTGAP, ImageError, Progress, plan, capacity,
+                     check_space, image_bytes)
 from .ipbin import make_ip
 from .iso import write_track
 from .scramble import scramble
@@ -52,21 +53,23 @@ def _descriptor(name: str, data_length: int, title: str) -> bytes:
     return body + struct.pack("<II", VERSION35, len(body) + 8)
 
 
-def make_cdi(files, out_path, title, progress=None, cancel=None, *, disc=None, minutes=80) -> Path:
-    """Write a self-booting CDI. The player program is scrambled here."""
+def make_cdi(files, out_path, title, progress=None, cancel=None, *, disc=None, minutes=80, fill=False) -> Path:
+    """Write a self-booting CDI. The player program is scrambled here. fill: use the whole CD-R of `minutes`."""
     def boot(name, src):
         if name != BOOT:
             return src
         return scramble(src if isinstance(src, bytes) else src.read_bytes())
 
-    entries, used = plan(files, "cdi", minutes, boot)
+    entries, used = plan(files, "cdi", minutes, boot, fill)
     ip = make_ip(title, False, disc)
     out_path = Path(out_path)
     part = out_path.with_name(out_path.name + ".part")
     sectors = max(used + CD_POSTGAP, MIN_TRACK)
-    prog = Progress(sum(e.size for e in entries), progress, cancel)
+    content = sum(e.size for e in entries)
+    prog = Progress(capacity("cdi", minutes) if fill else content, progress, cancel)
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        check_space(out_path.parent, image_bytes("cdi", content, minutes, fill))
         prog.step(0, "Writing disc image")
         with open(part, "w+b", buffering=CHUNK) as f:
             f.write(bytes(2352 * (CD_PREGAP + AUDIO_SECTORS)))

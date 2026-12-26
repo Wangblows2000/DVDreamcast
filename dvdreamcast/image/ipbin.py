@@ -2,7 +2,7 @@
 from __future__ import annotations
 import binascii, struct
 from pathlib import Path
-from .common import ImageError, GD_LBA
+from .common import ImageError, GD_LBA, MAX_DISCS
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "data" / "ip.tmpl"
 PRODUCT = "DVDC-00001"
@@ -12,8 +12,11 @@ DATE = "20000101"               # fixed for reproducible images
 
 def make_ip(title: str, gd: bool, disc=None) -> bytes:
     n, total = disc or (1, 1)
-    if not 1 <= n <= total <= 9:
-        raise ImageError(f"disc {n} of {total} is not possible (1 to 9 discs)")
+    if total > MAX_DISCS:
+        raise ImageError(f"a set of {total} discs is not possible, only up to {MAX_DISCS}; leave something out, choose a lower "
+                         "quality or make GDI images, which hold more")
+    if not 1 <= n <= total:
+        raise ImageError(f"disc {n} of {total} is not possible")
     ip = bytearray(TEMPLATE.read_bytes())
     if len(ip) != 32768:
         raise ImageError("the boot sector template is damaged; reinstall DVDreamcast")

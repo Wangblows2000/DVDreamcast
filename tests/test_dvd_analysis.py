@@ -507,3 +507,29 @@ def test_picture_without_buttons_goes_where_the_menu_button_leads(tmp_path):
     clip = p.nav.nodes[p.nav.nodes[root].targets[0]]
     assert clip.next == clip.menu_node == root and not p.menu(clip.menu).loops
     assert any("Clip without buttons 2" in n for n in p.nav.notes)
+
+
+def test_every_title_gets_its_own_content_check(tmp_path, monkeypatch):
+    """A trailer in the title set of a film may be interlaced although the film is not."""
+    seen = []
+
+    def idet(pieces):
+        ms = sum(len(p) for p in pieces)
+        seen.append(ms)
+        return probe.Idet(prog=100) if ms > 5 * SEC else probe.Idet(tff=100)
+    monkeypatch.setattr(probe, "idet", idet)
+    p = run(tmp_path, [V([P([C(200000, fill=9)]), P([C(30000)]), P([C(300000, fill=8)])])], fp=P(pre=[jump_tt(1)]))
+    assert len(seen) == 3 and [t.video.scan for t in p.titles] == ["progressive", "interlaced", "progressive"]
+
+
+def test_notes_about_other_menu_languages_and_computer_files():
+    from types import SimpleNamespace as N
+    from dvdreamcast.dvd.disc import Disc
+    from dvdreamcast.dvd.ifo import Ifo, Pgc
+    from dvdreamcast.dvd.iso import _others
+    d = Disc.__new__(Disc)
+    d.lang, d.notes, d.vts = "en", [], {}
+    d.im = N(others=_others(["VIDEO_TS", "AUDIO_TS", ".DS_STORE", "SETUP.EXE", "PDF"]))
+    d.vmg = Ifo("VMG", menus={"de": [Pgc(still=1)], "en": [Pgc()], "fr": [Pgc()]})        # fr: the English one again
+    d._left_out()
+    assert len(d.notes) == 2 and "menus in German; only the English" in d.notes[0] and "PDF, SETUP.EXE" in d.notes[1]

@@ -122,8 +122,8 @@ def test_cancel_leaves_nothing(tmp_path):
 
 @pytest.mark.parametrize("kind, minutes, expect", [
     ("gdi", 80, (549150 - 45000 - 64) * 2048),
-    ("cdi", 80, (80 * 4500 - 150 - 11702 - 64 - 150) * 2048),
-    ("cdi", 74, (74 * 4500 - 150 - 11702 - 64 - 150) * 2048),
+    ("cdi", 80, (80 * 4500 - 225 - 11702 - 64 - 150) * 2048),
+    ("cdi", 74, (74 * 4500 - 225 - 11702 - 64 - 150) * 2048),
 ])
 def test_capacity_is_exact(tmp_path, kind, minutes, expect):
     cap = image.capacity(kind, minutes)
@@ -134,7 +134,7 @@ def test_capacity_is_exact(tmp_path, kind, minutes, expect):
     files = [("1ST_READ.BIN", b"x"), ("BIG.DCV", big)]
     _, used = common.plan(files, kind, minutes)
     end = (45000 + used) if kind == "gdi" else (11702 + used + 150)
-    assert end == (549150 if kind == "gdi" else minutes * 4500 - 150)
+    assert end == (549150 if kind == "gdi" else minutes * 4500 - 225)
     with open(big, "r+b") as f:
         f.truncate(cap - 2047)
     with pytest.raises(image.ImageError, match="does not fit"):
@@ -274,3 +274,44 @@ def test_ip_matches_makeip(tmp_path):
     subprocess.run([KOS / "makeip/makeip", "-f", "-d", ipbin.DATE, "-i", "CD-ROM1/1", "-n", ipbin.PRODUCT, "-c",
                     "DVDREAMCAST", "-g", "MY FILM", tmp_path / "IP.BIN"], check=True, capture_output=True)
     assert ipbin.make_ip("My Film", False) == (tmp_path / "IP.BIN").read_bytes()
+
+
+@pytest.mark.parametrize("kind", ["gdi", "cdi"])
+def test_filled_disc_has_full_size_and_media_at_the_edge(tmp_path, kind):
+    kw = {"minutes": 4} if kind == "cdi" else {}               # a very short CD-R keeps the test fast
+    files = [("1ST_READ.BIN", BOOT), ("T001_01.DCV", BIG), ("PROJECT.DCM", SMALL), ("M001.DCV", b"m" * 5000)]
+    p = build(kind, tmp_path, files, fill=True, **kw)
+    assert not bad(p)
+    img = read.Image(p)
+    end = 549150 if kind == "gdi" else 4 * 4500 - 225
+    assert img.data.lba + img.data.sectors == end
+    at = {n: v[0] for n, v in img.files().items()}
+    last = end - (150 if kind == "cdi" else 0)
+    assert at["M001.DCV"] == last - 3 and at["T001_01.DCV"] == last - 3 - common.nsec(len(BIG))
+    assert at["1ST_READ.BIN"] == img.data.lba + 64 and at["PROJECT.DCM"] < img.data.lba + 300
+    assert image.read_file(p, "T001_01.DCV") == BIG and not any(img.read(img.data.lba + 1000, 100))
+    size = sum(f.stat().st_size for f in p.parent.iterdir()) if kind == "gdi" else p.stat().st_size
+    need = image.image_bytes(kind, 0, kw.get("minutes", 80), True)
+    assert 0 <= need - size < 8192
+    ev = threading.Event()
+    ev.set()
+    assert "cancelled" in {c.detail for c in image.validate_image(p, ev)}
+
+
+def test_fill_without_media_and_without_room(tmp_path, monkeypatch):
+    p = build("cdi", tmp_path, [("1ST_READ.BIN", b"x")], fill=True, minutes=4)
+    assert not bad(p) and read.Image(p).data.sectors == 4 * 4500 - 225 - 11702
+    monkeypatch.setattr(common.shutil, "disk_usage", lambda q: type("U", (), {"free": 1000})())
+    for kind in ("gdi", "cdi"):
+        with pytest.raises(image.ImageError, match="free disk space"):
+            build(kind, tmp_path, fill=True)
+
+
+def test_long_names_and_large_sets(tmp_path):
+    from dvdreamcast.image.gdi import safe_stem
+    for n in (10, 47, 57, 75, 200):
+        stems = [safe_stem("N" * n + f" (disc {d} of 9)") for d in range(1, 10)]
+        assert len(set(stems)) == 9 and all(len(s) <= 64 and s.endswith("of 9)") for s in stems)
+    assert safe_stem("CON") == "_CON" and safe_stem("...") == "disc" and safe_stem("x" * 99) == "x" * 64
+    with pytest.raises(image.ImageError, match="up to 9"):
+        build("cdi", tmp_path, disc=(1, image.MAX_DISCS + 1))

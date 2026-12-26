@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from .errors import DvdError
 from .ifo import Ifo, IfoError, Pgc, TitleEntry, VideoAttr, parse_ifo
+from . import names as words
 from .iso import SECTOR, Image
 from .nav import NONE32, Hli, Nav, parse_nav
 
@@ -51,6 +52,24 @@ class Disc:
                 for t, ptt in enumerate(v.ptt):
                     vmg.tt_srpt.append(TitleEntry(len(vmg.tt_srpt) + 1, 1, len(ptt), n, t + 1))
         self.vmg = vmg
+        self._left_out()
+
+    def _left_out(self):
+        """Notes about content that is not converted."""
+        have, used = set(), set()
+        for i in [self.vmg, *self.vts.values()]:
+            k = self.menu_lang(i)
+            other = {l for l in i.menus if l != k and i.menus[l] != i.menus[k]}
+            if other:
+                have |= other
+                used.add(k)
+        if have:
+            name = lambda ls: " and ".join(sorted(words.lang(l) if len(l) == 2 and l.isalpha() else "another language" for l in ls))
+            self.notes.append(f"The DVD also has its menus in {name(have - used) or name(have)}; only the {name(used)} ones are converted.")
+        if self.im.others:
+            n, more = self.im.others[:6], len(self.im.others) - 6
+            self.notes.append(f"The DVD also holds files for computers ({', '.join(n)}{f' and {more} more' if more > 0 else ''}); "
+                              "they are not converted.")
 
     def _load(self, names, kind) -> Ifo | None:
         why = []

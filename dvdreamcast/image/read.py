@@ -291,13 +291,20 @@ def _check_cd_codes(img: Image, cancel=None):
     table = _crc16_table()
     mul2 = np.array([((i << 1) ^ (0x11D if i & 0x80 else 0)) & 255 for i in range(256)], np.uint8)
     words = (_words(86, 24, 2, 86, 2064), _words(52, 43, 86, 88, 2236))
-    t = img.data
+    t, good = img.data, b""                        # good: a checked block of equal sectors (the filling of a full disc)
     with open(t.path, "rb") as f:
         f.seek(t.offset)
         for i in range(0, t.sectors, 256):
+            if cancel is not None and cancel.is_set():
+                raise ImageError("cancelled")
             k = min(256, t.sectors - i)
-            raw = np.frombuffer(f.read(k * 2336), np.uint8).reshape(-1, 2336)
+            block = f.read(k * 2336)
+            if block == good:
+                continue
+            raw = np.frombuffer(block, np.uint8).reshape(-1, 2336)
             bad = _bad_sectors(raw, table, mul2, words)
+            if not bad.any() and block[:2336] * k == block:
+                good = block
             if len(raw) != k or bad.any():
                 at = t.lba + i + (int(np.argmax(bad)) if bad.any() else len(raw))
                 raise ImageError(f"sector {at} is damaged (error detection code does not match)")

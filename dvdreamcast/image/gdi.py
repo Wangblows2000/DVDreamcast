@@ -4,12 +4,13 @@ Track 3 holds IP.BIN and the file system the boot ROM loads the player from. Kal
 table of contents of the LOW density area, so it mounts track 1. Track 1 therefore carries a second root directory
 listing the same files at their track 3 positions (absolute LBAs): a program can simply open /cd/... on GDI and CDI.
 
-Layout is compact: track03 ends after the last file (no padding to 1 GB). A GDI is only used by emulators and
-drive replacements, which have no seek time, so placing data at the outer edge would gain nothing."""
+The compact layout ends track03 after the last file. With fill=True it always spans the whole high density area like a
+pressed GD-ROM: the media files at the outer edge, zeros between them and the files at the start."""
 from __future__ import annotations
 import os, re, zlib
 from pathlib import Path
-from .common import SEC, BOOT, DATA_START, GD_LBA, CHUNK, ImageError, Progress, plan, Entry
+from .common import (SEC, BOOT, DATA_START, GD_LBA, CHUNK, ImageError, Progress, plan, Entry, capacity, check_space,
+                     image_bytes)
 from .ipbin import make_ip
 from .iso import write_track, metadata
 
@@ -21,7 +22,10 @@ README = (b"This is a Sega Dreamcast GD-ROM image made with DVDreamcast.\r\n"
 
 
 def safe_stem(name: str) -> str:
-    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .")[:64] or "disc"
+    """A file name every system accepts, at most 64 characters; the end "(disc d of n)" of a set is never cut off."""
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .")
+    end = m[0] if (m := re.search(r" \(disc \d+ of \d+\)$", stem)) else ""
+    stem = (stem[:len(stem) - len(end)][:64 - len(end)].rstrip(" .") + end).strip() or "disc"
     if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", stem):
         stem = "_" + stem
     return stem
@@ -44,25 +48,28 @@ def _low_track(entries, title: str, volume: int) -> bytes:
     return bytes(track)
 
 
-def make_gdi(files, out_dir, name, title, progress=None, cancel=None, *, disc=None) -> Path:
+def make_gdi(files, out_dir, name, title, progress=None, cancel=None, *, disc=None, fill=False) -> Path:
     """Write out_dir/<name>/<name>.gdi with its three tracks and return the .gdi path.
     The subfolder keeps the discs of a set apart and can be copied to a drive emulator's SD card as it is."""
-    entries, used = plan(files, "gdi")
+    entries, used = plan(files, "gdi", fill=fill)
     ip = make_ip(title, True, disc)
     stem = safe_stem(name)
     folder = Path(out_dir) / stem
-    total = sum(e.size for e in entries)
+    content = sum(e.size for e in entries)
+    total = capacity("gdi") if fill else content
     prog = Progress(total, progress, cancel)
     names = ["track01.bin", "track02.raw", "track03.bin", stem + ".gdi"]
     parts = [folder / (n + ".part") for n in names]
     try:
         folder.mkdir(parents=True, exist_ok=True)
+        check_space(folder, image_bytes("gdi", content, fill=fill))
         prog.step(0, "Writing disc image")
         with open(parts[1], "wb") as f:
             f.write(bytes(2352 * AUDIO_SECTORS))
         sectors = max(used, LOW_SECTORS)
         with open(parts[2], "w+b", buffering=CHUNK) as f:
-            write_track(f, entries, GD_LBA, title, sectors, ip, lambda b: b, SEC, prog)
+            write_track(f, entries, GD_LBA, title, sectors, ip, lambda b: b, SEC, prog,
+                        lambda out, n: out.seek(n * SEC, 1))     # skipped sectors read as zeros
         with open(parts[0], "wb") as f:
             f.write(_low_track(entries, title, GD_LBA + sectors))
         with open(parts[3], "w", encoding="ascii", newline="\r\n") as f:

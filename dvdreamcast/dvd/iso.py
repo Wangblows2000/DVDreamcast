@@ -17,6 +17,7 @@ class Image:
         self.volume_id = ""
         self.filesystem = ""
         self.files: dict[str, list[tuple[int, int]]] = {}
+        self.others: list[str] = []                 # what else the disc holds beside the video (DVD-ROM content)
         try:
             self.f = open(self.path, "rb", buffering=0)
             self.size = os.fstat(self.f.fileno()).st_size
@@ -88,6 +89,7 @@ class Image:
         entries = self._iso_dir(*root)
         for name, (lba, size, isdir) in entries.items():
             if name == "VIDEO_TS" and isdir:
+                self.others = _others(entries)
                 entries = self._iso_dir(lba, size)
                 break
         return {n: [(lba, size)] for n, (lba, size, isdir) in entries.items() if not isdir}
@@ -134,6 +136,7 @@ class Image:
             return {}
         entries = self._udf_dir(part, struct.unpack_from("<I", d, 404)[0])
         if "VIDEO_TS" in entries and entries["VIDEO_TS"][1]:
+            self.others = _others(entries)
             entries = self._udf_dir(part, entries["VIDEO_TS"][0])
         return {n: x for n, (icb, isdir) in entries.items() if not isdir and (x := self._udf_extents(part, icb))}
 
@@ -182,6 +185,10 @@ class Image:
                 out[_cs0(data[p + 38 + iu:p + 38 + iu + nl]).upper()] = (loc, bool(chars & 2))
             p += (38 + iu + nl + 3) & ~3
         return out
+
+
+def _others(names) -> list[str]:
+    return sorted(n for n in names if n not in ("VIDEO_TS", "AUDIO_TS", "JACKET_P", "DESKTOP.INI", "THUMBS.DB") and n[:1] != ".")
 
 
 def _cs0(b: bytes) -> str:

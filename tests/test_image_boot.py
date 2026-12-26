@@ -44,11 +44,13 @@ def images(tmp_path_factory):
     subprocess.run(["bash", "-c", f"export SATURNCAST_HOME=/opt; . {ENV}; kos-cc crc.c -o crc.elf && "
                     "sh-elf-objcopy -R .stack -O binary crc.elf crc.bin"], cwd=d, check=True)
     files = [("1ST_READ.BIN", d / "crc.bin"), *DATA.items()]
-    yield {"gdi": image.make_gdi(files, d, "t", "Image test"), "cdi": image.make_cdi(files, d / "t.cdi", "Image test")}
+    yield {"gdi": image.make_gdi(files, d, "t", "Image test"), "cdi": image.make_cdi(files, d / "t.cdi", "Image test"),
+           "full gdi": image.make_gdi(files, d, "f", "Image test", fill=True),
+           "full cdi": image.make_cdi(files, d / "f.cdi", "Image test", minutes=10, fill=True)}
     shutil.rmtree(d, ignore_errors=True)
 
 
-@pytest.mark.parametrize("kind", ["gdi", "cdi"])
+@pytest.mark.parametrize("kind", ["gdi", "cdi", "full gdi", "full cdi"])
 def test_boots(images, tmp_path, kind):
     sys.path.insert(0, str(ROOT / "tools"))
     import emu

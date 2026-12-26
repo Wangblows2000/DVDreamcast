@@ -1,6 +1,6 @@
 """Shared constants and helpers of the disc image writers."""
 from __future__ import annotations
-import io, os, re
+import io, os, re, shutil
 from pathlib import Path
 
 SEC = 2048
@@ -12,6 +12,8 @@ GD_LBA = 45000                  # start of the GD-ROM high-density area
 GD_END = 549150                 # first LBA past it
 CD_DATA_LBA = 11702             # data session of a MIL-CD: 302 audio + 6750 lead-out + 4500 lead-in + 150 pregap
 CD_PREGAP = 150
+CD_MARGIN = 75                  # discs sold as 80 minutes start their lead-out at LBA 359845..359849: stay 1 s below
+MAX_DISCS = 9                   # the disc number in IP.BIN has one digit
 CD_POSTGAP = 150                # zero sectors after the file system (drives cannot reliably read a track's last sectors)
 
 
@@ -24,10 +26,10 @@ class Cancelled(ImageError):
 
 
 def cd_end_lba(minutes: int) -> int:
-    """First LBA past the recordable area of a CD-R (LBA 0 is at 00:02:00)."""
+    """First LBA past the area used on a CD-R, where the lead-out begins (LBA 0 is at 00:02:00)."""
     if not 1 <= minutes <= 99:
         raise ImageError(f"CD-R length of {minutes} minutes is not possible (use 74 or 80)")
-    return minutes * 60 * 75 - 150
+    return minutes * 60 * 75 - 150 - CD_MARGIN
 
 
 def capacity(kind: str, minutes: int = 80) -> int:
@@ -44,6 +46,20 @@ def nsec(n: int) -> int:
     return (n + SEC - 1) // SEC
 
 
+def image_bytes(kind: str, content: int, minutes: int = 80, fill: bool = False) -> int:
+    """Size on the hard disk of an image with `content` bytes of files (each rounded up to 2048)."""
+    used = capacity(kind, minutes) if fill else content
+    n = max(used // SEC + DATA_START + (CD_POSTGAP if kind == "cdi" else 0), 302)
+    return n * SEC + 300 * SEC + 302 * 2352 + 4096 if kind == "gdi" else (n + CD_PREGAP) * 2336 + 452 * 2352 + 4096
+
+
+def check_space(folder: Path, need: int):
+    free = shutil.disk_usage(folder).free
+    if free < need:
+        raise ImageError(f"not enough free disk space for the disc image in {folder}: {need / 1e9:.2f} GB are needed, "
+                         f"{free / 1e9:.2f} GB are free")
+
+
 class Entry:
     def __init__(self, name, src, size):
         self.name, self.src, self.size = name, src, size
@@ -56,8 +72,9 @@ class Entry:
         return open(self.src, "rb")
 
 
-def plan(files, kind: str, minutes: int = 80, transform=None):
+def plan(files, kind: str, minutes: int = 80, transform=None, fill: bool = False):
     """Check names and sizes, assign sectors. transform(name, src) may replace a source (boot file scrambling).
+    fill: the whole capacity is used, and the media files (.DCV) lie at the outer edge, where the drive reads fastest.
     Returns (entries in disc order, data track sectors used by IP.BIN, file system and files)."""
     entries, seen = [], set()
     for name, src in files:
@@ -83,9 +100,15 @@ def plan(files, kind: str, minutes: int = 80, transform=None):
         raise ImageError(f"the content does not fit on one {'GD-ROM' if kind == 'gdi' else 'CD-R'}: "
                          f"{used / 1e6:.1f} MB needed, {cap / 1e6:.1f} MB available")
     cur = DATA_START
+    if fill:
+        entries.sort(key=lambda e: e.name.endswith(".DCV"))          # stable: otherwise in the given order
     for e in entries:
+        if fill and e.name.endswith(".DCV"):
+            cur, fill = cur + (cap - used) // SEC, False
         e.rel = cur
         cur += nsec(e.size)
+    if fill:                                                         # no media at all
+        cur += (cap - used) // SEC
     return entries, cur
 
 
