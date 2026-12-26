@@ -23,29 +23,35 @@ This list is a summary, not legal advice.
 
 KallistiOS
     The player program (1ST_READ.BIN) is linked with KallistiOS. Copyright (C) the KOS Team and contributors.
-    KOS License (BSD style, attribution required). Full text: doc/license/LICENSE.KOS in the KallistiOS source,
+    KOS License (BSD style, attribution required). Full text: dvdreamcast/data/licenses/KallistiOS-LICENSE.txt
     https://github.com/KallistiOS/KallistiOS
-    The player also contains toolchain runtime libraries (newlib, libgcc) under their own licences.
+    The player also contains toolchain runtime libraries (newlib, libgcc) under their own licences:
+    dvdreamcast/data/licenses/newlib-LICENSE.txt; libgcc is GPL v3 with the GCC runtime library exception.
 
-makeip bootstrap template (dvdreamcast/data/ip.tmpl)
-    From KallistiOS utils/makeip. BSD 2-Clause. Full text: dvdreamcast/data/licenses/makeip-LICENSE.txt
+Boot sector template (dvdreamcast/data/ip.tmpl), on every disc
+    Copied unchanged from KallistiOS (utils/makeip). Only its second part (from 0x6000) is free software: a replacement
+    bootstrap by Jacob Alberty (LiENUS), BSD 2-Clause. The first part is the boot code and licence screen that every
+    Dreamcast disc carries. It has Sega's copyright notices, is most probably Sega's code, and is NOT under a free licence.
+    DVDreamcast is not made, licensed or endorsed by Sega. Details: dvdreamcast/data/licenses/makeip-LICENSE.txt
 
 DejaVu Sans fonts
     The player holds bitmap glyphs made from DejaVu Sans. Copyright (c) 2003 Bitstream, Inc.; DejaVu changes are in
-    the public domain. Bitstream Vera licence. Full text: player/assets/LICENSE-DejaVu.txt
+    the public domain. Bitstream Vera licence. Full text: dvdreamcast/data/licenses/DejaVu-fonts-LICENSE.txt
 
 ffmpeg
     Used as a separate program. It is not linked into DVDreamcast. Its licence is LGPL or GPL, depending on the build.
-    The packages contain unmodified GPL builds of ffmpeg and ffprobe from https://github.com/BtbN/FFmpeg-Builds, with
-    the licence text and a source note in their ffmpeg folder. Source: https://github.com/FFmpeg/FFmpeg
-    Whoever passes on a package must meet the GPL, including the duty to provide the corresponding source.
-    https://ffmpeg.org/legal.html
+    The packages contain unmodified GPL v3 builds of ffmpeg and ffprobe without DVD libraries (no libdvdcss, libdvdnav,
+    libdvdread): by John Van Sickle (Linux) and Gyan Doshi (Windows). The version, the source and the licence text are in
+    the ffmpeg folder of the package. Whoever passes on a package must meet the GPL, including the duty to provide the
+    corresponding source. https://ffmpeg.org/legal.html
 
 Qt and PySide6
     Used by the window program. LGPL version 3. In the packages they are separate library files that you can replace.
     https://doc.qt.io/qtforpython/licenses.html
 
 Other parts of the packages
-    numpy (BSD), Pillow (HPND), Python (PSF License), X11/xcb libraries in the Linux package (MIT style),
-    PyInstaller bootloader (GPL with an exception that allows
-    distributing the built programs).
+    Python (PSF License), numpy (BSD), Pillow (MIT-CMU), ICU (Unicode License), X11/xcb libraries in the Linux package
+    (MIT style), PyInstaller bootloader (GPL with an exception that allows distributing the built programs).
+
+The full list with all licence texts is in the folder "licenses" of the packages; most of it is also in
+dvdreamcast/data/licenses/ (start with THIRD-PARTY-NOTICES.txt).

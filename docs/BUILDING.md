@@ -12,8 +12,9 @@ python -m dvdreamcast             # window
 python -m dvdreamcast --help      # command line
 ```
 
-Developed with Python 3.14 and PySide6 6.12 on Linux. Python 3.11 and Windows are targets; we did not confirm them for
-this document.
+Developed with Python 3.14 and PySide6 6.12 on Linux. The Windows package was built with Python 3.15 and converted a 90 second
+DVD cut to a GDI and a CDI; both passed the program's own check, and the GDI started in the emulator. Python 3.11, the lowest
+version named in `pyproject.toml`, has not been tried.
 
 `DVDC_FFMPEG` points to an ffmpeg program or its folder. `DVDC_CONFIG_DIR` moves the settings folder.
 
@@ -22,7 +23,7 @@ this document.
 You need [KallistiOS](https://github.com/KallistiOS/KallistiOS) with its `sh-elf` toolchain (developed with GCC 15.3).
 
 ```sh
-. /opt/toolchains/kos/environ.sh
+. /opt/toolchains/kos/environ.sh   # the environ.sh of your own KallistiOS installation
 make -C player install
 ```
 
@@ -42,8 +43,8 @@ Decoder tools and tests are in `player/tests` (`Makefile.dec`).
 
 ## Packages
 
-Build the player first. Each package must be built on its own system. The first run downloads a GPL build of ffmpeg
-(from BtbN/FFmpeg-Builds) and missing Python packages.
+Build the player first. Each package must be built on its own system. The first run downloads ffmpeg and the Python
+packages. `packaging/requirements.txt` names the exact Python packages.
 
 ```sh
 packaging/build_linux.sh                                                            # Linux (bash)
@@ -55,11 +56,20 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.
 | `build_linux.sh` | `dist/DVDreamcast-linux-x64.tar.gz` | needs Debian or Ubuntu (`apt-get download`, no root) and `curl`; downloads a portable Python; adds X11 libraries for Qt. Cache: `CACHE`, default `~/.cache/dvdreamcast` |
 | `build_windows.ps1` | `dist\DVDreamcast-windows-x64.zip` | needs Python 3.11+ (`-Python`); works in `-BuildDir`, default `%LOCALAPPDATA%\DVDreamcast-build`; can build from a `\\wsl.localhost` path |
 
-Both call `packaging/assemble.py`. It runs PyInstaller, adds `ffmpeg` and `ffprobe` with their licence, checks that
-`dvdreamcast-cli --version` starts, and writes the archive. It only warns if the player binary is missing.
+Both call two programs:
+
+- `packaging/get_ffmpeg.py` downloads one fixed GPL v3 build of ffmpeg and compares its SHA-256: 7.0.2 by John Van Sickle for
+  Linux, 9.1 "essentials" by Gyan Doshi for Windows. Neither contains DVD libraries. The builds of BtbN/FFmpeg-Builds do
+  contain libdvdcss: do not use them in a package.
+- `packaging/assemble.py` checks ffmpeg (no DVD library, all filters, one real filter chain), runs PyInstaller, adds ffmpeg,
+  the documents, `LICENSE` and all licence texts (`licenses/`), checks that `dvdreamcast-cli --version` starts and that the
+  packed `player.bin` is the one in `dvdreamcast/data`, prints its MD5, and writes the archive.
+
+The build is not reproducible to the last bit: PyInstaller and the archives contain dates.
 
 The archive holds one folder, `DVDreamcast/`, with `DVDreamcast` (window) and `dvdreamcast-cli`.
-Because ffmpeg is included, you must follow its GPL terms when you pass a package on. See `LICENSE`.
+Because ffmpeg is included, you must follow its GPL terms when you pass a package on: also offer the matching source code
+(`ffmpeg/SOURCE.txt` in the package). About the boot sector see `dvdreamcast/data/licenses/makeip-LICENSE.txt`.
 
 ## Tests
 

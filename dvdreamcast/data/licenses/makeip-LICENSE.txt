@@ -1,5 +1,21 @@
-dvdreamcast/data/ip.tmpl is the IP.BIN bootstrap template (by Jacob Alberty / LiENUS) shipped with KallistiOS's
-makeip utility (utils/makeip/rsrc/templates/ip.tmpl), distributed under the licence below.
+dvdreamcast/data/ip.tmpl: what it is
+
+This is the boot sector template (IP.BIN) of KallistiOS, utils/makeip/rsrc/templates/ip.tmpl, copied without any change.
+DVDreamcast fills in the text fields and puts it on every disc it makes. It has two parts of different origin:
+
+  0x0000-0x5FFF  The boot code and licence screen that every Dreamcast disc carries. It holds the notices "PRODUCED BY OR
+                 UNDER LICENSE FROM SEGA ENTERPRISES, LTD." and a stamp of a Sega library ("syTmr Version: 0.51").
+                 It is therefore most probably Sega's code. The BSD licence below does NOT cover it, and nobody gave
+                 DVDreamcast a licence for it. DVDreamcast is not made, licensed or endorsed by Sega.
+  0x6000-0x7FFF  The second bootstrap, a free replacement by Jacob Alberty (LiENUS), under the BSD licence below.
+
+KallistiOS itself says that its makeip "uses minimal copyrighted code, i.e. the minimum code that can't be removed/altered
+in any way" (utils/makeip/README.md). Its other template, ipalt.tmpl, is no freer: the first part is the same byte for
+byte, and the second part is Sega's AIP library instead of the replacement.
+Whoever passes on DVDreamcast or discs made with it must decide whether this is acceptable. This is not legal advice.
+
+---------------------------------------------------------------------------------------------------------------------
+Licence of makeip and of the replacement bootstrap:
 
 BSD 2-Clause License
 

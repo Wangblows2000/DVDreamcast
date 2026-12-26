@@ -32,6 +32,10 @@ The PC compiles, the Dreamcast plays. Nothing DVD-specific (IFO, VOB, VM command
    the result is a plain graph of nodes. The console never evaluates a DVD command.
 6. **Menus are streams too**: background (still = one picture) as .DCV, highlights as bitmaps per button state.
 
+7. **The whole disc is used** (`BuildOptions.fill_disc`, on by default). `build/plan.py` raises the picture bit rate until the disc
+   is full or the player's limit (`media/limits.py`) is reached. `image/` then makes the image as large as the medium: player and
+   small files first, zeros, and the `.DCV` media files last, at the outer edge.
+
 ## Python API between components
 ```python
 dvdreamcast.dvd.analyze(iso_path, progress=None, cancel=None) -> model.Project       # raises dvd.DvdError(user message)

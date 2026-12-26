@@ -1,0 +1,12 @@
+# Exact versions in the packages (Linux: Python 3.13, Windows: Python 3.11 or newer). Tested together on 26 Dec 2026.
+numpy==2.5.5
+Pillow==13.0.0
+PySide6-Essentials==6.12.1
+shiboken6==6.12.1
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+packaging==26.4
+setuptools==84.2.1
+pefile==2024.8.26; sys_platform == "win32"
+pywin32-ctypes==0.2.3; sys_platform == "win32"

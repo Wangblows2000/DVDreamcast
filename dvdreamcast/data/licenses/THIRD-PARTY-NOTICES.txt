@@ -1,0 +1,34 @@
+THIRD-PARTY SOFTWARE IN DVDREAMCAST
+
+DVDreamcast itself is under the MIT licence (file LICENSE). The parts below keep their own licences. The texts are in this
+folder. A file marked (*) is added when a package is built; the source folder does not have it.
+
+ON EVERY DISC THAT THE PROGRAM MAKES
+  KallistiOS            player program     KOS licence (BSD style)          KallistiOS-LICENSE.txt
+  newlib, libgcc        player program     several free licences; libgcc:   newlib-LICENSE.txt, GPL-3.0.txt
+                                           GPL v3 with the GCC runtime library exception, which allows use in any program
+  DejaVu Sans           letters on screen  Bitstream Vera licence           DejaVu-fonts-LICENSE.txt
+  makeip template       boot sector        partly BSD, PARTLY SEGA CODE WITHOUT A FREE LICENCE: read makeip-LICENSE.txt
+
+IN THE PACKAGES FOR WINDOWS AND LINUX
+  ffmpeg, ffprobe       own programs       GPL v3                           ffmpeg/LICENSE.txt, ffmpeg/SOURCE.txt (*)
+                        Unmodified builds without DVD libraries. DVDreamcast starts them as separate programs.
+  Qt 6, PySide6,        window             LGPL v3                          LGPL-3.0.txt, GPL-3.0.txt
+  Shiboken6             Separate library files; you may replace them with your own builds of the same version.
+                        Copyright (C) The Qt Company Ltd. and other contributors. Unmodified.
+                        Source: https://download.qt.io/official_releases/qt/ and
+                        https://download.qt.io/official_releases/QtForPython/ (version: end of this file in a package)
+                        Parts inside Qt: https://doc.qt.io/qt-6/licenses-used-in-qt.html
+  ICU                   part of Qt (Linux) Unicode licence                  ICU-LICENSE.txt
+  Python                                   PSF licence                      Python-LICENSE.txt (*)
+                        Software inside Python (OpenSSL, libffi, expat, zlib, ...): Python-included-software.txt
+                        Also bzip2 (BSD style), XZ Utils/liblzma (public domain or 0BSD), and ncurses (MIT style, Linux).
+  numpy                 with OpenBLAS      BSD and others                   numpy-LICENSE.txt (*)
+  Pillow                with image         MIT-CMU (HPND) and others        Pillow-LICENSE.txt (*)
+                        libraries
+  PyInstaller           program starter    GPL v2 or later, with an exception that allows any licence for the programs
+                                           made with it                     pyinstaller-LICENSE.txt (*)
+  X11 helper libraries  Linux only         MIT style                        libxcb-*-copyright.txt, libxkbcommon-*-copyright.txt (*)
+  Microsoft C runtime   Windows only       redistributable files that come with Python for Windows
+
+This list is a summary, not legal advice.

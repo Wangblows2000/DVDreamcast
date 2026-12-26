@@ -29,6 +29,7 @@ class MediaPlan:
     duration_ms: int = 0
     bytes: int = 0
     discs: list[int] = field(default_factory=list)
+    chapters: int | None = None   # result only: chapter points on the disc
 
 
 @dataclass
@@ -74,5 +75,6 @@ class BuildResult:
     removed: list[str] = field(default_factory=list)
     checks: list[Check] = field(default_factory=list)
     actual_bytes: list[int] = field(default_factory=list)   # per disc
+    filler_bytes: list[int] = field(default_factory=list)   # per disc, empty space behind the content
     seconds: float = 0
     log_path: str = ""

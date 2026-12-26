@@ -15,8 +15,7 @@ if [ ! -x "$CACHE/pbs/python/bin/python3" ]; then
 fi
 VENV=$CACHE/venv-package
 [ -x "$VENV/bin/python" ] || "$CACHE/pbs/python/bin/python3" -m venv "$VENV"
-"$VENV/bin/python" -c 'import numpy, PIL, PySide6.QtWidgets, PyInstaller' 2>/dev/null ||
-    "$VENV/bin/python" -m pip install --disable-pip-version-check -q numpy Pillow PySide6-Essentials pyinstaller
+"$VENV/bin/python" -m pip install --disable-pip-version-check -q --only-binary=:all: -r "$ROOT/packaging/requirements.txt"
 
 # X11 libraries Qt needs that many desktops do not have installed; bundled into the package.
 # Two come from Ubuntu 22.04 so that they also load there.
@@ -32,14 +31,10 @@ if [ ! -e "$XLIBS/.done" ]; then
     touch "$XLIBS/.done"
 fi
 
-FF=$CACHE/ffmpeg
-if [ ! -x "$FF/bin/ffmpeg" ] || [ ! -x "$FF/bin/ffprobe" ]; then
-    mkdir -p "$FF"
-    curl -fL --retry 3 -o "$CACHE/ff.tar.xz" \
-        https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz
-    tar -xJf "$CACHE/ff.tar.xz" -C "$FF" --strip-components=1
-fi
+# Pinned version, checked by SHA-256, without DVD libraries. Not $CACHE/ffmpeg: that may be an older build with libdvdcss.
+FF=$CACHE/ffmpeg-new
+"$VENV/bin/python" "$ROOT/packaging/get_ffmpeg.py" "$FF"
 
 LD_LIBRARY_PATH="$XLIBS/root/usr/lib/x86_64-linux-gnu" "$VENV/bin/python" "$ROOT/packaging/assemble.py" \
-    --work "$CACHE/package-linux" --ffmpeg-bin "$FF/bin" --ffmpeg-license "$FF/LICENSE.txt" \
+    --work "$CACHE/package-linux" --ffmpeg "$FF" --package-docs "$XLIBS/root/usr/share/doc" \
     --archive "$ROOT/dist/DVDreamcast-linux-x64.tar.gz"

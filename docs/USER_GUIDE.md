@@ -6,8 +6,8 @@
   remove protection.
 - ffmpeg. The packages contain it. If you run from source, install a full build, version 5 or newer. The program looks
   in this order: the `DVDC_FFMPEG` setting (if set, only that), an `ffmpeg` folder next to the program, your system path.
-- Free disk space. A build needs about three times the size of the finished disc images when the working files and the
-  images are on the same drive.
+- Free disk space: about three times the size of the finished disc images when the working files and the images are on the
+  same drive. A finished disc has its full size: about 1 GB for a GDI, about 0.8 GB for an 80 minute CDI.
 - To play: a drive emulator, a software emulator, or a CD-R and a console that can start it.
 
 ## GDI or CDI
@@ -17,7 +17,7 @@
 | Use it with | optical drive emulators (GDEMU, MODE) and software emulators | a CD-R (80 or 74 minutes), also emulators |
 | Burn to CD-R | **No.** A GDI cannot be burned to a normal CD-R | Yes |
 | Console | one fitted with a drive emulator | one that boots MIL-CDs |
-| Space | GD-ROM size, about 1 GB | CD-R size, about 700 MB |
+| Space for content | about 1 GB | about 700 MB (80 minutes), 650 MB (74 minutes) |
 
 Most consoles made before about late 2000 can boot MIL-CDs. We have not tested this on any console.
 
@@ -42,9 +42,26 @@ stays, so the work can continue.
 
 | Profile (name in the window) | What it does |
 |---|---|
-| Best picture (`quality`) | Keeps the largest picture size and 44.1 kHz sound. Uses more discs if needed. |
-| Balanced (`balanced`, default) | Good picture at a moderate size. May lower the sound to 32 kHz. |
-| Fit more on a disc (`content`) | Lower bit rates. May also lower the picture size and sound to 22.05 kHz. |
+| Maximum quality (`quality`) | One disc if its picture is acceptable. Otherwise as few discs as needed, and the program asks you first. |
+| Balanced (`balanced`, default) | Always one disc. If the picture would be poor, it refuses and tells you what to change. |
+| Maximum content (`content`) | Always one disc with everything that you kept, even if the picture becomes poor. |
+
+When space is short, the program chooses the picture size, the bit rate and the sound rate (44.1, 32 or 22.05 kHz) that
+together look best. No profile leaves space unused, see the next section. The window recommends a profile for your DVD.
+
+### How the space on a disc is used
+
+Every disc is used completely (setting "Fill the disc completely", on by default; command line: `--no-fill` turns it off):
+
+1. The bit rate of the picture is raised until the disc is full, or until the limit of what the console can play is reached.
+2. If space is still left, for example with a short film, the rest is filled with empty data (zeros). The film files then lie
+   at the outer edge of the disc, where the drive reads fastest. The filler does not change the picture.
+
+So the image always has the full size of a GD-ROM or of the chosen CD-R, whatever the length of the film. Choose the CD-R
+length that you will really burn. The check page and the report say how much of each disc is content, and why it is not more.
+With the setting off, the bit rate stops at a good value and the image ends after the last file.
+
+### Advanced settings
 
 "Advanced settings" can set the video bit rate and size, the audio sample rate, deinterlacing, the CD-R length, and
 whether more than one disc may be used. Values above what the player can handle are reduced.
@@ -87,7 +104,7 @@ While winding, you see single pictures without sound.
 
 | Screen | Buttons |
 |---|---|
-| Stopped | A or Start: continue. B: title list. |
+| Stopped | A or Start: continue. B: title list. X: disc menu (if the disc has one). |
 | Title list | D-pad up/down: choose. Left/right: one page. A or Start: play. B: back to the stopped screen or root menu. |
 | Panel icons | Left/right: choose. A or up: open. B, Start or down: close. |
 | Panel lists | Up/down: choose. Left/right: one page. A or Start: select. B: back. |
@@ -102,7 +119,7 @@ Automatic uses 50 Hz only for PAL material on a European console with a cable th
 
 ## Multi-disc sets
 
-If the content does not fit, the program makes several discs. Short titles stay whole. Long titles are cut at chapters.
+Only the profile "Maximum quality" makes several discs, and only if one disc cannot give an acceptable picture. Short titles stay whole. Long titles are cut at chapters.
 Menus are on every disc. File names end with "(disc 1 of 2)" and so on.
 
 The player asks for the right disc when it needs it. Open the lid, change the disc, close the lid.
@@ -114,11 +131,16 @@ The player saves your position, the audio and subtitle track, and the TV shape a
 `DVDREAMC.SYS` (2 blocks). It holds positions for up to 12 projects. When you insert the disc again, you can choose
 "Resume" or "Start over".
 
-**The card is written when you press Stop, leave with the five-button combination, open the lid, or must change discs.
-If you just switch the console off during playback, the position is not saved. Press B first.**
+**The card is written when you press Stop, pause for 2 seconds, go to the disc menu or the title list, reach the end of a
+title, leave with the five-button combination, open the lid, or must change discs. If you just switch the console off during
+playback, the position is not saved. Pause or press B first.** Writing takes about a second.
 
-A position is not kept for the first 10 seconds or the last 15 seconds of a title.
-Two discs built from the same ISO share one saved position, even if you chose different titles.
+If nothing could be saved, the player says "Position not saved". Then there is no memory card, or not enough free space on it.
+
+In the first 10 seconds of a title nothing is saved. In the last 15 seconds the title counts as watched and its position
+is removed. Watching an extra does not change the
+saved position of the film.
+Two discs built from the same ISO share one saved position only if you chose the same titles, tracks and menus.
 
 ## Command line
 
@@ -129,8 +151,8 @@ dvdreamcast-cli build movie.iso --output gdi --out discs
 dvdreamcast-cli validate discs/Movie/Movie.gdi
 ```
 
-`--audio` and `--subs` take track numbers that **start at 0**, as printed by `analyze`. The window and the report count
-from 1. Run `dvdreamcast-cli build --help` for all options.
+`--audio` and `--subs` take track numbers that start at 1, as printed by `analyze` and shown in the window and the report.
+Run `dvdreamcast-cli build --help` for all options.
 
 ## Troubleshooting
 
@@ -140,9 +162,11 @@ from 1. Run `dvdreamcast-cli build --help` for all options.
 | "This disc image is copy protected" | This disc is not supported. |
 | "The DVD image has changed since it was analysed" | Analyse the ISO again. |
 | "Not enough free disk space" | Free space, or choose another output folder. |
-| It does not fit | Leave out titles or tracks, choose "Fit more on a disc", or allow more discs. |
+| It does not fit | Leave out titles or tracks, choose GDI, or choose "Maximum quality" (several discs) or "Maximum content" (one disc, poorer picture). |
 | "The video around ... needs too much data" | Choose a lower video bit rate. |
 | The build stopped | Start it again. Finished parts are reused. Look at `build.log` in the working folder. |
+| The picture is blocky although the disc is full | The film is long for one disc. Leave out titles or sound tracks, choose GDI, or use "Maximum quality" with more discs. |
+| The image is large although the film is short | This is intended, see "How the space on a disc is used". |
 | CD-R does not start | The console may not boot MIL-CDs. Try a GDI with a drive emulator or an emulator. |
 | "This disc uses format ..." | The player and the disc data do not match. Build the disc again with the current program. |
 | "PROJECT.DCM is damaged" | The disc or the file is bad. Check the image with `validate`, then burn or copy again. |

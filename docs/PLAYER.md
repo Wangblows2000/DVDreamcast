@@ -7,7 +7,7 @@ the media files named there ([FORMAT.md](FORMAT.md)). C, KallistiOS. The control
 ## Build
 
 ```sh
-export SATURNCAST_HOME=/opt; . /opt/toolchains/kos/environ.sh
+. /opt/toolchains/kos/environ.sh   # the environ.sh of your own KallistiOS installation, see BUILDING.md
 make -C player              # build/player.elf, build/player.bin
 make -C player install      # copies player.bin to dvdreamcast/data/
 make -C player test         # build/test/: with the disc-change test hook, never shipped
@@ -42,6 +42,13 @@ the DejaVu licence is in `assets/LICENSE-DejaVu.txt`.
 - **Track change:** the sound ring is written again from the present position with the new track, with a short cross-fade.
   The video is not touched.
 - **Short menu loops** stay in memory, so the repeat needs no disc access.
+- **Damaged chunks** are left out: silence and the last picture, then the film goes on.
+- **Drive:** when the ring is full, the drive rests until 1.5 MB are free, or until only 4 s are buffered.
+- **Menu pictures:** `MENUS.DCI` up to 1.5 MB stays in RAM. Of a larger file only the sectors of the present menu are read.
+- **50 Hz:** the PVR can draw 480 lines, a PAL screen has 576. The picture keeps its proportions (everything is drawn 11/12 as
+  wide), so it is a little smaller, with a border on all sides. At 60 Hz it fills the screen.
+- **Memory card:** one position per project. An extra (`kind`) never replaces the position in a main title. The card is
+  written only while there is no sound, because it blocks the main thread for about a second.
 - **YUV conversion:** the start of a PVR render resets the YUV converter. Each macroblock row is therefore a separate
   conversion under a lock that is shared with the scene (`yuvrow.c`, joined to the decoder with `--wrap` at link time).
 
@@ -59,6 +66,8 @@ from 0, as in the manifest. Node -1 means the built-in title list.
 | `audio <i> <lang>`, `audio off`, `sub <i> <lang>`, `sub off` | Track in use |
 | `chapter <c>`, `seek <ms>`, `scan <speed>`, `pause`, `resume`, `stop <ms>`, `end` | Playback |
 | `stats shown <n> late <n> dropped <n> underruns <n> av_ms <mean> <max> dec_ms <avg> <max>` | Every 10 s and at the end |
+| `scan shown <n> in <ms> ms` | Pictures shown while winding |
+| `sub show <start ms> at <ms>`, `sub hide <start ms> at <ms>` | Only in the test build: a subtitle appeared or went, and the title time then |
 | `buffering` | The disc was too slow; playback waits and goes on |
 | `title list`, `repeat <n>`, `shape 4:3`, `shape 16:9`, `display <n> Hz`, `ask <title>` | Screens and settings |
 | `insert disc <n>`, `wrong disc <n>`, `disc <n> ok`, `disc removed`, `read retry <n> sector <lba>` | Drive |
@@ -74,7 +83,9 @@ For a measurement from outside, use `tests/avsync.py`.
 
 `player/tests/run.py [CASE]...` makes small discs (`mkdisc.py`), runs them in the emulator with scripted input and checks
 the log. Pictures of each run stay in the run directory. `avsync.py` compares a white flash in the picture with a beep in
-the recorded sound. The case `swap` needs `make test`: a variable in RAM stands for the lid and the second disc.
+the recorded sound. `PLAYER=`, `PLAYER_TEST=` and `OUT=` select other binaries and another output directory. 
+The cases `swap`, `subs` and `forced` need `make test`. In `swap` a variable in RAM stands for the lid and the second disc.
+`subs` compares the times of subtitles in the log and in the recorded pictures with the times in the stream.
 
 ## Limits
 
