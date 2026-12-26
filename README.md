@@ -40,7 +40,7 @@ All results are from 26 December 2026. "Emulator" means Flycast with its built-i
 | 50 Hz and VGA display | yes | passed, note 1 | not tested |
 | Resume positions on a memory card (VMU) | yes | passed: save, resume, start over, note 1 | not tested |
 | Changing discs in a set | yes | only simulated, with a test version of the player: a variable stands for the lid and the second disc | not tested |
-| Using the whole disc (bit rate, filler) | yes | see "Final results" | not tested |
+| Using the whole disc (bit rate, filler) | yes | see [the log](docs/DEVLOG.md) | not tested |
 | Burning a CDI to a CD-R | image file only | does not apply | not tested |
 
 Note 1: `player/tests/run.py`. All cases that existed then passed, but spread over five runs between 21:46 and 22:19, while the
@@ -52,10 +52,14 @@ final player. Newer cases (`menuearly`, `subs`) are not covered.
 | Linux | used for all results above |
 | Windows package | converted a 90 second cut to a GDI and a CDI; both passed the check of the program, the GDI started in the emulator. The CDI from Windows was not started. |
 
-### Final results
+### Final player and program, 26 December 2026, evening
 
-<!-- LEAD: put the results of the final player and the final packages here (date, what ran, passed or failed), then delete this line and the sentence below. -->
-*Not filled in yet: tests with the final player and the final packages.*
+- Tests of the PC program: 252 passed, 8 skipped (cases that need a screen or another disc).
+- Player tests with the final player or a build that differs in one text: menus, chapters, seeking, winding, pause, stop,
+  resume with and without a memory card, subtitle timing, 50 Hz proportions, damaged data, simulated disc change: passed.
+- A second real DVD (7 titles, 60 animated menus, NTSC) as GDI: all 60 menus reachable with the right pictures and buttons, all
+  7 titles start, no late or dropped pictures. That disc was made before the last changes to picture bitrate and disc filling.
+- Full-length conversions with the final program are recorded in [the log](docs/DEVLOG.md).
 
 ## For developers
 
