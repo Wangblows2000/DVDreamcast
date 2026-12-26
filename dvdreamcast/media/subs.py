@@ -59,43 +59,50 @@ def title_tracks(iso, title, tl: source.Timeline, indices, progress=None, cancel
     byidx = {s.index: s for s in title.subs}
     want = [byidx[i] for i in indices]
     ids = {s.stream_id for s in want}
-    raw = {i: [] for i in ids}
+    end, out, fixed, greys = tl.length / 90, {i: [] for i in ids}, set(), {}
+
+    def take(sid, p, nxt):
+        """Convert one packet's events; nxt: start of the next packet, which replaces this picture."""
+        evs = out[sid]
+        for e in p:
+            s = tl.map_ms(e.start_ms)
+            stop = min(e.end_ms if e.end_ms is not None else 1 << 40, nxt if nxt is not None else 1 << 40)
+            t = tl.map_ms(stop) if stop < title.duration_ms else end
+            a, b = max(0, round(s)), round(min(t, end))
+            if b <= a:
+                continue
+            key = (sid, *e.color, *e.contrast)
+            if key not in greys:
+                vis = {title.palette[c] if title.palette else 0 for c, a_ in zip(e.color, e.contrast) if a_}
+                greys[key] = readable(e) if len(vis) == 1 else None
+                if greys[key]:
+                    fixed.add(sid)
+            img = render(e, title.palette, title.video, greys[key])
+            if img is None:
+                continue
+            last = evs[-1] if evs else None
+            if last and last.end_ms >= a - 1 and (last.x, last.y, last.w, last.h, last.data, last.forced) == (*img, e.forced):
+                last.end_ms = max(last.end_ms, b)                               # the same picture, repeated by the DVD
+                continue
+            evs.append(SubEvent(a, b, *img, forced=e.forced))
+    # one decoded packet per track is held (often a full frame, 400 KB): a film with many tracks has thousands of them
+    held = {}
     if ids:
         for sid, ms, pkt in spu.iter_spu_multi(iso, title.cells, ids):
             if cancel is not None and cancel.is_set():
                 raise Cancelled()
-            raw[sid].append(spu.decode_packet(pkt, ms))
+            p = spu.decode_packet(pkt, ms)
+            if p:
+                if sid in held:
+                    take(sid, held[sid], p[0].start_ms)
+                held[sid] = p
             if progress:
                 progress(min(1, ms / max(1, title.duration_ms)))
-    end, out, fixed, greys = tl.length / 90, {}, set(), {}
-    for sid, packs in raw.items():
-        evs = []
-        for k, p in enumerate(packs):
-            nxt = next((q[0].start_ms for q in packs[k + 1:k + 6] if q), None)      # a new packet replaces the old picture
-            for e in p:
-                s = tl.map_ms(e.start_ms)
-                stop = min(e.end_ms if e.end_ms is not None else 1 << 40, nxt if nxt is not None else 1 << 40)
-                t = tl.map_ms(stop) if stop < title.duration_ms else end
-                a, b = max(0, round(s)), round(min(t, end))
-                if b <= a:
-                    continue
-                key = (sid, *e.color, *e.contrast)
-                if key not in greys:
-                    vis = {title.palette[c] if title.palette else 0 for c, a_ in zip(e.color, e.contrast) if a_}
-                    greys[key] = readable(e) if len(vis) == 1 else None
-                    if greys[key]:
-                        fixed.add(sid)
-                img = render(e, title.palette, title.video, greys[key])
-                if img is None:
-                    continue
-                last = evs[-1] if evs else None
-                if last and last.end_ms >= a - 1 and (last.x, last.y, last.w, last.h, last.data, last.forced) == (*img, e.forced):
-                    last.end_ms = max(last.end_ms, b)                               # the same picture, repeated by the DVD
-                    continue
-                evs.append(SubEvent(a, b, *img, forced=e.forced))
+    for sid, p in held.items():
+        take(sid, p, None)
+    for evs in out.values():
         for n, e in enumerate(evs):
             e.id = n + 1
-        out[sid] = evs
     return [out[s.stream_id] for s in want], {s.index for s in want if s.stream_id in fixed}
 
 

@@ -40,14 +40,15 @@ def field_filters(scan: str, film: bool, src_fps: Fraction, flags: dict, mode: s
     return [], src_fps, "none", None
 
 
-def filter_chain(spec: VideoSpec, std: str) -> str:
-    """std: PAL / NTSC / other, tells which BT.601 colour variant the source has."""
+def filter_chain(spec: VideoSpec, std: str, hold: float = 1) -> str:
+    """hold: seconds the last picture may stay. std: PAL / NTSC / other, tells which BT.601 colour variant the source has."""
     fps = f"{spec.fps.numerator}/{spec.fps.denominator}"
     return ",".join([f"setpts=PTS-{source.BASE / 90000:.0f}/TB", *spec.filters,
-                     # constant rate from exactly 0: only real gaps in the source are filled; up to 1 s of missing end is held
+                     # constant rate from exactly 0: only real gaps in the source are filled; a held last picture is
+                     # repeated, but no more than the DVD states (or 1 s), so that a damaged source is still noticed
                      f"fps={fps}:start_time=0:round=near",
                      f"scale={spec.width}:{spec.height}:flags=lanczos+accurate_rnd+full_chroma_int:{encset.SCALE_COLOUR}",
-                     encset.TAIL, "tpad=stop_mode=clone:stop_duration=1"])
+                     encset.TAIL, f"tpad=stop_mode=clone:stop_duration={hold:.3f}"])
 
 
 def codec_args(kbps: int, fps: Fraction, aspect: str, keyframes=()) -> list:
@@ -62,16 +63,28 @@ def codec_args(kbps: int, fps: Fraction, aspect: str, keyframes=()) -> list:
     return a
 
 
-def encode(iso, tl: source.Timeline, spec: VideoSpec, std: str, out: Path, progress=None, cancel=None, start_pass: int = 1) -> None:
-    """Two-pass encode. The rate statistics stay beside the output for a later correction run (start_pass=2)."""
+def encode(iso, tl: source.Timeline, spec: VideoSpec, std: str, out: Path, progress=None, cancel=None, start_pass: int = 1) -> int:
+    """Two-pass encode. Returns how many source pictures were damaged (at least: only the last messages are kept).
+    The rate statistics stay beside the output for a later correction run (start_pass=2)."""
     log = out.with_suffix(".pass")
-    vf = filter_chain(spec, std)
+    vf = filter_chain(spec, std, max(1, tl.tail / 90000 + 0.1))
+    damaged = 0
     for n in range(start_pass, 3):
         rep = (lambda f, n=n: progress((f / spec.frames + (n - start_pass)) / (3 - start_pass), n)) if progress else None
         target = ["-f", "null", "-"] if n == 1 else ["-f", "mpeg1video", out]
-        tools.run(["-copyts", "-f", "mpeg", "-i", "pipe:0", "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf,
-                   "-frames:v", spec.frames, *codec_args(spec.kbps, spec.fps, spec.aspect, spec.keyframes), *(BEST if n == 2 else []), "-pass", n, "-passlogfile", log,
-                   *target], feed=source.packs(iso, tl, source.VIDEO), progress=rep, cancel=cancel, frames=True)
+        def run(passes):
+            return tools.run(["-copyts", "-f", "mpeg", "-i", "pipe:0", "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf,
+                       "-frames:v", spec.frames, *codec_args(spec.kbps, spec.fps, spec.aspect, spec.keyframes), *(BEST if n == 2 else []),
+                       *passes, *target], feed=source.packs(iso, tl, source.VIDEO), progress=rep, cancel=cancel, frames=True)
+        try:
+            said = run(["-pass", n, "-passlogfile", log])
+        except source.MediaError as e:
+            # very noisy pictures: the two-pass rate control gives up; one pass overshoots instead, the caller corrects the size
+            if n != 2:                                      # (a real fault fails again in one pass)
+                raise
+            said = run([])
+        damaged = max(damaged, sum("corrupt decoded frame" in x for x in said.splitlines()))
+    return damaged
 
 
 def decode_check(chunks, cancel=None) -> tuple[int, str]:

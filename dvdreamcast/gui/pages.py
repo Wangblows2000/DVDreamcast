@@ -331,10 +331,12 @@ class ReviewPage(Page):
         card.add(keep)
         grid = QGridLayout()
         em = self.fontMetrics().height()
+        many = len(p.menus) > 6                       # small pictures, or the page becomes endless
+        size, across = ((em * 9, em * 27 // 4), 4) if many else ((em * 16, em * 12), 2)
         for n, m in enumerate(p.menus):
             cell = QVBoxLayout()
             pic = set_name(label("No picture", "muted"), f"Picture of {m.name or m.id}")
-            pic.setFixedSize(em * 16, em * 12)
+            pic.setFixedSize(*size)
             pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.thumbs[m.id] = pic
             pic.setToolTip("\n".join(b.label for b in m.buttons if b.label))
@@ -342,7 +344,7 @@ class ReviewPage(Page):
             cell.addWidget(label(f"{m.name or 'Menu'}\n{len(m.buttons)} button{'s' * (len(m.buttons) != 1)}"
                                  + (f", {report.lang_name(m.lang)}" if m.lang else "")))
             cell.addStretch(1)
-            grid.addLayout(cell, n // 2, n % 2)
+            grid.addLayout(cell, n // across, n % across)
         card.box.addLayout(grid)
         return card
 
@@ -353,7 +355,7 @@ class ReviewPage(Page):
     def _load_thumbs(self, p):
         if self.thumb_task:
             self.thumb_task.cancel.set()
-        jobs = [m for m in p.menus[:48] if m.cells]
+        jobs = [m for m in p.menus if m.cells]
         if not jobs:
             return
         backend, out, iso = self.win.backend, self.win.thumb_dir, p.source.path
@@ -554,6 +556,10 @@ class SummaryPage(Page):
             bar.setTextVisible(False)
             self.lay.addWidget(label(text))
             self.lay.addWidget(bar)
+            if e.discs > 1:
+                names = [x.name + (" (part)" if len(x.discs) > 1 else "") for x in e.plans
+                         if i in x.discs and x.id in p.build.titles]
+                self.lay.addWidget(label("On this disc: " + ", ".join(names), "muted"))
         if e.seconds_estimate:
             self.lay.addWidget(label(f"Building takes about {report.span_text(e.seconds_estimate)} on this computer."))
         removed = list(e.removed) or removed_by_choices(p)
@@ -755,6 +761,11 @@ class ResultPage(Page):
         elif good:
             card.add(label(f"To play it: burn {'each .cdi file to its own CD-R' if several else 'the .cdi file to a CD-R'} "
                            "with a program that understands CDI images."))
+        if several:
+            ids = {t.id for t in project.titles}
+            for i in range(1, len(r.images) + 1):
+                names = [x.name + (" (part)" if len(x.discs) > 1 else "") for x in r.plans if i in x.discs and x.id in ids]
+                card.add(label(f"Disc {i}: " + ", ".join(names)))
         for head, items in (("Changed", r.modified), ("Left out", r.removed), ("Not supported", r.unsupported)):
             if items:
                 card.add(label(f"{head}: " + "; ".join(items)))

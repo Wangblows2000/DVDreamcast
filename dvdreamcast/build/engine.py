@@ -2,7 +2,7 @@
 from __future__ import annotations
 import base64, hashlib, json, logging, os, re, shutil, threading, time
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 import numpy as np
@@ -68,6 +68,7 @@ class Job:
     silent: set = field(default_factory=set)
     mono: set = field(default_factory=set)
     bytes: int = 0
+    damaged: int = 0                                 # source pictures with errors
 
 
 class Progress:
@@ -104,7 +105,10 @@ def parallel(jobs, workers: int, stop: EitherEvent):
         return
     with ThreadPoolExecutor(max(1, workers)) as ex:
         fs = [ex.submit(j) for j in jobs]
-        done, _ = wait(fs, return_when=FIRST_EXCEPTION)
+        while True:                          # short waits: on Windows Ctrl+C is not noticed inside an endless one
+            done, rest = wait(fs, 0.5, return_when=FIRST_EXCEPTION)
+            if not rest or any(f.exception() for f in done):
+                break
         if any(f.exception() for f in done):
             stop.own.set()
             for f in fs:
@@ -150,6 +154,7 @@ def chunk_sizes(job: Job, chunks, rate: int, channels) -> np.ndarray:
                 s += al(16 + sum(32 + 4 + len(e.data) for e in vis))
         s += ch[-1].end - ch[0].offset + 32
         out.append(-(-s // 2048) * 2048)
+    out[0] += (1 + -(-(len(out) + 1) * 8 // 2048)) * 2048           # file header and index
     return np.array(out, np.int64)
 
 
@@ -226,6 +231,11 @@ class _Build:
             raise BuildError(f"The DVD image was not found: {self.iso}")
         if p.source.size and os.path.getsize(self.iso) != p.source.size:
             raise BuildError("The DVD image has changed since it was analysed. Analyse it again.")
+        if len(p.source.sha1_head) == 40:                 # another disc of the same size under the same name
+            from ..dvd.analysis import Image, _source
+            with Image(self.iso, find_files=False) as im:
+                if _source(im).sha1_head != p.source.sha1_head:
+                    raise BuildError("The DVD image has changed since it was analysed. Analyse it again.")
         tools.find_ffmpeg()
         self.player = plan.player_file()
         if not self.player.is_file():
@@ -233,7 +243,10 @@ class _Build:
         self.out = Path(self.b.output_dir or ".").resolve()
         est = self.res.estimate.total_bytes
         same = os.stat(self.work).st_dev == os.stat(next(q for q in (self.out, *self.out.parents) if q.exists())).st_dev
-        disk_check(self.work, int(est * (3.1 if same else 2.1)) + 100_000_000, "the working files" + (" and the disc image" if same else ""))
+        # what an interrupted build left there is used again or overwritten
+        have = sum(f.stat().st_size for d in ("cache", "streams") for f in (self.work / d).glob("*") if f.is_file())
+        need = max(int(est * (3.1 if same else 2.1)) - have, int(est * (1.02 if same else 0))) + 100_000_000
+        disk_check(self.work, need, "the working files" + (" and the disc image" if same else ""))
         if not same:
             disk_check(self.out, int(est * 1.02), "the disc image")
         self.cache = Cache(self.work / "cache", [p.source.size, p.source.sha1_head])
@@ -293,8 +306,10 @@ class _Build:
             none = (None, None, None)
             self.mfacts[m.id] = manifest.MenuFacts(m.id, None, m.duration_ms, None, [none] * len(m.buttons)), \
                 f"{name}: no picture on the DVD, {len(m.buttons)} buttons"
+            self.prog("n" + m.id, 1, f"Menu \"{name}\" finished")
             return
-        key = [asdict(m), size, str(fps), k, self.b.deinterlace, encset.SCALE_COLOUR, encset.TAIL, self.p.project_id]
+        key = [asdict(m), size, str(fps), k, self.b.deinterlace, encset.SCALE_COLOUR, encset.TAIL, self.p.project_id,
+               None if m.still else list(map(str, video.codec_args(k, fps, m.video.aspect) + video.BEST))]
         f = self.cache.path(f"M{n:03d}", key, ".DCV")
         facts = f.with_suffix(".facts")
         note = self.cache.note(f)
@@ -326,16 +341,16 @@ class _Build:
             part = f.with_name(f.stem + ".part.m1v")
             tries = "adjusting the size, " if again else ""
             spec = video.VideoSpec(*size, it.fps, it.frames, kbps, t.video.aspect, j.filters, it.cuts)
-            video.encode(self.iso, j.tl, spec, t.video.standard, part,
+            damaged = video.encode(self.iso, j.tl, spec, t.video.standard, part,
                          lambda x, n: self.prog("v" + t.id, x, f"{t.name}: converting the picture ({tries}pass {n} of 2)"), self.cancel)
             gops = dcv.index_m1v(part)
             n = gops[-1].first_frame + len(gops[-1].pics)
             if n < it.frames:
                 raise BuildError(f"{t.name}: only {n} of {it.frames} pictures could be read; the DVD image is damaged.")
-            self.cache.done(part, f, frames=n)
+            self.cache.done(part, f, frames=n, damaged=damaged)
             for x in self.cache.dir.glob(part.stem + "*"):
                 x.unlink(missing_ok=True)
-        j.m1v, j.gops = f, dcv.index_m1v(f)
+        j.m1v, j.gops, j.damaged = f, dcv.index_m1v(f), (self.cache.note(f) or {}).get("damaged", 0)
         self.prog("v" + t.id, 1, f"{t.name}: picture finished")
 
     def layout(self, pl):
@@ -347,6 +362,7 @@ class _Build:
             first = [c[0].first_frame for c in cs]
             chap.append(np.isin(first, j.item.cuts))
             frames.append(first + [j.item.frames])
+        self.total = int(sum(s.sum() for s in sizes))
         r = plan.pack(sizes, chap, self.room, 99 if self.b.allow_multi_disc else 1)
         if r is None:
             return None
@@ -437,14 +453,20 @@ class _Build:
                     break
                 raise BuildError("The converted titles do not fit on the disc. Choose a lower bitrate, another profile, or fewer titles.")
             real = sum(j.gops[-1].end for j in self.jobs)
-            want = sum(k * 125 * i.seconds for k, i in zip(kbps, items))
-            f = min(0.98, 0.985 * want / max(real, 1))
+            excess = self.total - pl.discs * self.room
+            f = min(0.97, (real - excess) / real - 0.01)
             kbps = [max(80, int(k * f)) for k in kbps]
-            log.info("too large by %.1f %%, again with %s kbit/s", (real / want - 1) * 100, kbps)
+            log.info("too large by %d bytes, again with %s kbit/s", excess, kbps)
             parallel([lambda j=j, k=k: self.named(j.title.name, self.encode_video, j, self.sizes[j.title.id], k, True) for j, k in zip(self.jobs, kbps)], workers, self.cancel)
         discs, inside = lay
         if inside:
             res.modified.append("A chapter is longer than a disc, so a title had to be cut inside a chapter.")
+        # the estimate was made from the DVD's tables: state what was really done
+        if self.b.video_kbps and kbps != list(pl.kbps):
+            res.modified.append(f"The chosen picture bitrate of {self.b.video_kbps} kbit/s did not fit; "
+                                f"{min(kbps)} to {max(kbps)} kbit/s was used.")
+        real = replace(pl, discs=discs, kbps=list(pl.kbps) if self.b.video_kbps else kbps)
+        res.estimate.compromises = plan.sentences(p, items, real) + plan.method_sentences(p, items)
 
         for j in self.jobs:
             j.tracks = [None] * len(j.channels)
@@ -508,6 +530,9 @@ class _Build:
         res.removed = list(res.estimate.removed)
         for i, (j, k) in enumerate(zip(self.jobs, kbps)):
             t, it = j.title, j.item
+            if j.damaged:
+                res.modified.append(f"{t.name}: at least {j.damaged} picture{'s' * (j.damaged > 1)} on the DVD image "
+                                    "could not be read without errors; the faulty places were filled in from the pictures around them.")
             res.plans.append(MediaPlan(t.id, t.name, *self.sizes[t.id], it.fps.numerator, it.fps.denominator,
                                        round(j.gops[-1].end / 125 / it.seconds), pl.rate if j.channels else 0,
                                        round(sum(j.channels) * pl.rate * 512 * 8 / 1017 / 1000), j.method, t.video.aspect == "16:9",

@@ -95,11 +95,15 @@ def plan_navigation(project: Project, titles: list[str], menus: list[str], kept_
         return stop
 
     def follow(i):
-        """First surviving node from i on, along what would have come after the removed ones. None if there is none."""
+        """First surviving node from i on, along what would have come after the removed ones. None if there is none.
+        A removed menu ends the search: its place is taken by the player's title list, not by what the menu did on timeout
+        (else the Menu button and the end of the film would start the film again)."""
         seen = set()
         while ok_index(i) and i not in seen:
             if alive[i]:
                 return i
+            if project.nav.nodes[i].type == "menu":     # (nodes[i] may be cleared already)
+                return None
             seen.add(i)
             i = project.nav.nodes[i].next
         return None
@@ -271,7 +275,10 @@ def compile_project(project: Project, titles: list[TitleFacts], menus: list[Menu
         tables += [len(out), len(blob) if name == "strings" else len(tab[name])]
         out += blob
     out.extend(bytes(-len(out) % 4))
-    head = lambda crc: HEADER.pack(MAGIC, *VER, len(out), crc, project.project_id & 0xFFFFFFFF, disc, disc_count, title_str,
+    # same on every disc of this set, different for another selection or split of the same DVD: neither discs nor
+    # saved positions (title and track numbers) of two builds can be mixed up
+    set_id = zlib.crc32(bytes(out[HEADER.size:]), project.project_id & 0xFFFFFFFF)
+    head = lambda crc: HEADER.pack(MAGIC, *VER, len(out), crc, set_id, disc, disc_count, title_str,
                                    first, ref(root), SOURCE_PAL * pal, *tables, 0, 0, 0, 0)
     out[:HEADER.size] = head(0)
     out[:HEADER.size] = head(zlib.crc32(out))

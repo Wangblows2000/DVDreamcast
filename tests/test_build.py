@@ -302,6 +302,10 @@ def test_two_discs(dvd, player, tmp_path, monkeypatch):
     p = copy.deepcopy(dvd)
     p.build.output_dir, p.build.profile, p.build.video_kbps = str(tmp_path / "out"), "quality", 1000
     small = build.build(p, tmp_path / "w0").actual_bytes[0] + (512 << 10) - 300_000        # a little too small for one disc
+    guess = plan.menu_overhead(p)[0]                                    # the estimate for these tiny menus is more than such a disc holds
+    monkeypatch.setattr(plan, "menu_overhead", lambda q: (guess, 700_000))
+    monkeypatch.setattr(plan, "RESERVE", 512 << 10)
+    monkeypatch.setattr(plan, "RESERVE", 64 << 10)
     for m in (plan, image):
         monkeypatch.setattr(m, "capacity", lambda *a: small)
     r = build.build(p, tmp_path / "w")
@@ -357,3 +361,89 @@ def test_chunk_size_prediction(dvd, player, tmp_path):
     for n, s in seen.items():
         got = (tmp_path / "w" / "streams" / n).stat().st_size
         assert got <= s + 4096 and s < got * 1.12 + 200000, n
+
+
+def test_full_disc_is_corrected(player, tmp_path, monkeypatch):
+    """When the streams come out larger than planned, the pictures are encoded again with fewer bits until they fit."""
+    v = dvdsynth.vob(tmp_path / "v", ["-f", "lavfi", "-i", "testsrc2=s=720x576:r=25,noise=alls=40:allf=t", "-f", "lavfi", "-i", "sine=440:r=48000",
+                     "-t", 8, "-ac", 2, "-c:v", "mpeg2video", "-b:v", "7M", "-g", 12, "-c:a", "ac3"], 8 * 90000)
+    c = dvdsynth.iso(tmp_path / "x.iso", [v], [8000])
+    p = model.Project(name="Tight", project_id=9, source=model.Source(str(tmp_path / "x.iso"), (tmp_path / "x.iso").stat().st_size, "T", "t"))
+    p.titles = [model.Title(name="Noise", duration_ms=8000, video=model.VideoInfo("PAL", 720, 576, 25, 1), cells=c, chapters=[model.Chapter()], audio=[model.AudioTrack()])]
+    p.nav = model.Navigation(0, None, [model.NavNode("play", title="t001")])
+    p.default_choices()
+    p.build.output_dir, p.build.allow_multi_disc = str(tmp_path / "out"), False
+    room = 1_350_000
+    monkeypatch.setattr(plan, "RESERVE", 512 << 10)
+    for m in (plan, image):
+        monkeypatch.setattr(m, "capacity", lambda *a: room + (512 << 10) + plan.player_size())
+    monkeypatch.setattr(plan.Item, "fixed_bytes", lambda self, rate: 0)        # the planner forgets the sound
+    said = []
+    r = build.build(p, tmp_path / "w", lambda f, m: said.append(m))
+    assert r.ok, ok(r.checks)
+    assert any("adjusting the size" in s for s in said) and len(r.images) == 1
+    t = next(x for x in r.plans if x.id == "t001")
+    assert room * 0.75 < t.bytes <= room, t
+
+
+def test_left_out_menu_does_not_restart_the_film():
+    """A menu that starts the film on timeout is left out: the end of the film and the Menu button lead to the title list."""
+    N = model.NavNode
+    p = model.Project(titles=[model.Title(), model.Title(id="t002")], menus=[model.Menu("m001", buttons=[model.Button()])])
+    p.nav = model.Navigation(0, 0, [N("menu", menu="m001", targets=[1], next=1), N("play", title="t001", next=0, menu_node=0)])
+    nodes, first, root, _ = manifest.plan_navigation(p, ["t001", "t002"], [], set(), set())
+    assert nodes[first].type == "stop" and root is None and nodes[1].next is None and nodes[1].menu_node is None
+
+
+def test_resume_needs_less_space_and_a_swapped_disc_is_refused(dvd, player, tmp_path, monkeypatch):
+    p = copy.deepcopy(dvd)
+    p.build.output_dir = str(tmp_path / "out")
+    need = []
+    monkeypatch.setattr(engine, "disk_check", lambda folder, n, what: need.append(n))
+    prep = lambda: engine._Build(p, tmp_path / "w", engine.Progress(None), engine.EitherEvent(None)).prepare()
+    (tmp_path / "w" / "cache").mkdir(parents=True)
+    prep()
+    with open(tmp_path / "w" / "cache" / "t001-1.m1v", "wb") as f:
+        f.truncate(1_000_000)
+    prep()
+    assert need[0] - need[1] == 1_000_000
+    p.source.sha1_head = "0" * 40
+    with pytest.raises(build.BuildError, match="changed"):
+        prep()
+
+
+def test_project_file_survives(tmp_path, monkeypatch):
+    p = model.Project(name="a", source=model.Source("/films/caf\udce9.iso"))       # a Linux file name that is not UTF-8
+    p.save(tmp_path / "p.json")
+    assert model.Project.load(tmp_path / "p.json").source.path == p.source.path
+    monkeypatch.setattr(model.Project, "to_json", lambda self: 1 / 0)              # the program dies while saving
+    with pytest.raises(ZeroDivisionError):
+        p.save(tmp_path / "p.json")
+    monkeypatch.undo()
+    assert model.Project.load(tmp_path / "p.json").name == "a"
+
+
+def test_damaged_pictures_are_reported(dvd, player, tmp_path):
+    p = copy.deepcopy(dvd)
+    d = bytearray(open(p.source.path, "rb").read())
+    c = p.titles[1].cells[0]
+    n = 0
+    for s in range(c.first_sector + (c.last_sector - c.first_sector) // 2, c.last_sector):
+        if d[s * 2048 + 17] == 0xE0 and n < 6:                                 # overwrite some video data in the middle
+            d[s * 2048 + 700:s * 2048 + 1500] = bytes([0x5A]) * 800
+            n += 1
+    p.source.path = str(tmp_path / "bad.iso")
+    open(p.source.path, "wb").write(d)
+    p.build.output_dir, p.build.include_menus, p.build.titles["t001"].include = str(tmp_path / "out"), False, False
+    r = build.build(p, tmp_path / "w")
+    assert n == 6 and r.ok and any("Extra" in m and "without errors" in m for m in r.modified), r.modified
+
+
+def test_set_id_follows_the_selection():
+    """Discs and saved positions of two builds of one DVD must not be mixed up."""
+    def pid(names, disc=1):
+        p = model.Project(name="Film", project_id=5, titles=[model.Title(f"t{i}", i + 1, 1, 1, n, duration_ms=1000) for i, n in enumerate(names)])
+        tf = [manifest.TitleFacts(t.id, 1000, parts=[(0, 1000, 1)], chapter_ms=[0]) for t in p.titles]
+        dcm = manifest.compile_project(p, tf, [], disc, 2)[0]
+        return manifest.parse(dcm)["project_id"]
+    assert pid(["A", "B"]) == pid(["A", "B"], 2) != pid(["A"])

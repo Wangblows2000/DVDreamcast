@@ -23,6 +23,7 @@ class Timeline:
     units: list = field(default_factory=list)      # (cell index, first sector, offset: title time = stamp + offset)
     cell_start: list = field(default_factory=list) # exact title time of each cell, 90 kHz
     length: int = 0
+    tail: int = 0                                  # from the start of the last unit with a picture to the end: how long it is held
 
     @property
     def seconds(self) -> float:
@@ -42,7 +43,7 @@ class Timeline:
 def scan(iso, cells, cancel=None) -> Timeline:
     """Read the navigation packs of the cells (jumping from unit to unit, so this takes no time)."""
     tl = Timeline(list(cells))
-    t, off, prev_e = 0, None, None
+    t, off, prev_e, shown, stated, end = 0, None, None, 0, False, None
     with open_cells(iso, cells) as f:
         pos = 0
         for ci, c in enumerate(cells):
@@ -59,16 +60,21 @@ def scan(iso, cells, cancel=None) -> Timeline:
                     lba += 1
                     continue
                 b, e = struct.unpack_from(">II", s, 0x39)
-                ea = struct.unpack_from(">I", s, 0x40F)[0]
-                if off is None or abs(b - prev_e) > JUMP:
+                ea, ref = struct.unpack_from(">II", s, 0x40F)
+                # every VOB has its own clock: also a restart after a VOB shorter than JUMP is one
+                fresh = lba == c.first_sector and ci > 0 and (cells[ci - 1].vob_id != c.vob_id or end != lba - 1)
+                if off is None or fresh or abs(b - prev_e) > JUMP:
                     off = t - b                             # new clock: continue where the last unit ended
                 if e <= b or e - b > 90000 * 3600:
                     e = b
                 tl.units.append((ci, lba, off))
+                if ref or not stated:                       # ref: end of the first key picture, 0 = a unit without pictures
+                    shown, stated = b + off, stated or ref > 0
                 t, prev_e = max(t, e + off), e
                 lba += max(ea, 0) + 1 if ea <= c.last_sector - lba else 1
             pos += (c.last_sector - c.first_sector + 1) * SECTOR
-    tl.length = t
+            end = c.last_sector
+    tl.length, tl.tail = t, t - shown
     if not tl.units:
         raise MediaError("No navigation data was found in this title; the DVD structure is damaged.")
     return tl
@@ -83,12 +89,14 @@ def _shift(a: np.ndarray, rows: np.ndarray, p: int, add: np.ndarray):
                                  (v & 127) << 1 | 1], 1).astype(np.uint8)
 
 
-def packs(iso, tl: Timeline, stream: int, count: list | None = None):
+def packs(iso, tl: Timeline, stream: int, count: list | None = None, cancel=None):
     """Yields the packs of one stream (0xE0 video, 0xC0.. MPEG audio, 0x80.. / 0xA0.. private stream 1) with title time
     stamps (+ BASE). count: list whose first item is increased by the number of packs found."""
     keys = [(u[0], u[1]) for u in tl.units]
     offs = np.array([u[2] for u in tl.units], np.int64)
     for ci, lba, data in iter_cells(iso, tl.cells):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
         n = len(data) // SECTOR
         a = np.frombuffer(data, np.uint8, n * SECTOR).reshape(n, SECTOR)
         ok = (a[:, 14] == 0) & (a[:, 15] == 0) & (a[:, 16] == 1)

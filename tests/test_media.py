@@ -246,3 +246,24 @@ def test_channel_layout_changes_inside_a_track(tmp_path, a, b):
     loud = np.sqrt((x[:len(x) // 441 * 441].reshape(-1, 441) ** 2).mean(1)) > 1000
     on = np.flatnonzero(loud & ~np.concatenate([[False], loud[:-1]]))
     assert [abs(o - w) <= 3 for o, w in zip(on, (0, 200, 300, 500))] == [True] * 4 and len(on) == 4, on
+
+
+def test_stereo_part_of_a_surround_track_is_not_louder(tmp_path):
+    """The 5.1 mix is raised to undo the decoder's scaling; stereo logos in the same track must keep their level."""
+    v = [dvdsynth.flash_vob(tmp_path / "a.vob", 2, 0, 2), dvdsynth.flash_vob(tmp_path / "b.vob", 2, 5_000_000, 6)]
+    cells = dvdsynth.iso(tmp_path / "x.iso", v, [2000, 2000])
+    audio.encode(tmp_path / "x.iso", source.scan(tmp_path / "x.iso", cells), 0x80, 6, 44100, [(0, 174)], [tmp_path / "a.wav"])
+    x = abs(adpcm.decode(adpcm.blocks_of_wav(tmp_path / "a.wav", 2), 2).astype(int))[:, 0]
+    assert 15000 < x[:80000].max() < 18000 and x[86000:].max() > 25000
+
+
+def test_short_vob_and_held_last_picture(tmp_path):
+    """A clock restart after a VOB of 0.4 s is noticed; a still at the end of a title is held as long as the DVD says."""
+    enc = ["-c:v", "mpeg2video", "-q:v", 3]
+    src = lambda n: ["-f", "lavfi", "-i", "testsrc2=s=720x576:r=25", "-frames:v", n, *enc]
+    v = [dvdsynth.vob(tmp_path / "a", src(10), 36000), dvdsynth.vob(tmp_path / "b", src(25), 90000), dvdsynth.vob(tmp_path / "c", src(1), 270000)]
+    cells = dvdsynth.iso(tmp_path / "x.iso", v, [400, 1000, 3000])
+    tl = source.scan(tmp_path / "x.iso", cells)
+    assert tl.cell_start == [0, 36000, 126000] and tl.length == 396000 and tl.tail == 270000
+    video.encode(tmp_path / "x.iso", tl, video.VideoSpec(320, 240, Fraction(25), 110, 800, "4:3", []), "PAL", tmp_path / "v.m1v")
+    assert video.decode_check([(tmp_path / "v.m1v").read_bytes()]) == (110, "")

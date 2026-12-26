@@ -11,7 +11,7 @@ Times are in milliseconds. Coordinates are DVD source pixels.
 | Key | Content |
 |---|---|
 | `format`, `version` | identifier and `[major, minor]` |
-| `name`, `project_id` | disc name; 32-bit number made from the source image |
+| `name`, `project_id` | disc name; 32-bit number made from the source image. The number in `PROJECT.DCM` also covers the contents, so it is the same on all discs of a set and differs between builds with other choices |
 | `source` | path, size, volume id, hash of the start of the image, `encrypted`, notes |
 | `titles[]` | id (`t001`), DVD numbers, name, kind (`feature`, `extra`, `other`) and reason, duration, angles, video facts, chapters, audio and subtitle tracks, cells (sector ranges), palette, size |
 | `menus[]` | id (`m001`), domain, video facts, cells, palette, still and loop behaviour, audio, buttons (position, neighbours, colours, label) |

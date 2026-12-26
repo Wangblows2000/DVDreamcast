@@ -153,6 +153,7 @@ def write(path, m1v, *, width: int, height: int, fps_num: int, fps_den: int, asp
     for t in subs:
         t = sorted(t, key=lambda e: (e.start_ms, e.end_ms))
         evs.append([(e.id or k + 1, e) for k, e in enumerate(t)])
+    ahead, live = [0] * len(evs), [[] for _ in evs]        # per track: next event, events that may still be visible
     index, max_sec = [], 0
     data_sector = 1 + -(-(len(chunks) + 1) * INDEX.size // SECTOR)
     tmp = Path(str(path) + ".part")
@@ -188,7 +189,10 @@ def write(path, m1v, *, width: int, height: int, fps_num: int, fps_den: int, asp
             t0 = start_ms + first * 1000 * fps_den // fps_num
             t1 = start_ms + -(-(first + n) * 1000 * fps_den // fps_num)
             for i, t in enumerate(evs):
-                vis = [(k, e) for k, e in t if e.start_ms < t1 and e.end_ms > t0]
+                while ahead[i] < len(t) and t[ahead[i]][1].start_ms < t1:
+                    live[i].append(t[ahead[i]])
+                    ahead[i] += 1
+                vis = live[i] = [x for x in live[i] if x[1].end_ms > t0]
                 if not vis:
                     continue
                 _align(b, 32)

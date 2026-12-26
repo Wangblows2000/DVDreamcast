@@ -49,7 +49,7 @@ The report lists the approximations that apply to your disc.
 - Fast forward and rewind show single pictures without sound.
 - The resume position is saved on Stop, on the exit combination, on lid open and on disc change. It is not saved when
   you switch the console off during playback.
-- Saved positions are keyed to the source ISO, not to your choices. Two different builds of one ISO share a position.
+- Saved positions belong to one build. A build with other choices starts without them.
 - Up to 12 projects are remembered.
 
 ## Discs

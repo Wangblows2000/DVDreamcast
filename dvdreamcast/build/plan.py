@@ -173,7 +173,7 @@ def solve(project: Project, items: list[Item], overhead: int, margin: float = MA
 
     ladder_all = ladder
     if room <= 0:
-        raise BuildError("The menus alone are larger than a disc. Leave out the menus or choose GDI output.")
+        raise BuildError("The menus alone are larger than a disc. Leave out the menus" + (" or choose GDI output." if b.output == "cdi" else "."))
     if not items:
         raise BuildError("No title is selected. Choose at least one title.")
     tries = [(d, s) for d in ([1, *range(2, max_discs + 1)]) for s in range(len(ladder))]
@@ -227,6 +227,8 @@ def output_fps(project: Project, v) -> tuple[Fraction, str, str | None]:
 
 def menu_plan(project: Project, m) -> tuple[tuple[int, int], Fraction, int, int]:
     """(size, frame rate, kbit/s, bytes) of a menu background. Stills are one picture in full size."""
+    if not m.cells:
+        return (0, 0), encset.STILL_FPS, 0, 0
     s = max(m.duration_ms, 0) / 1000
     audio = 0
     if m.has_audio and m.audio:
@@ -251,9 +253,12 @@ def removed_sentences(project: Project) -> list[str]:
             out.append(f"Title \"{t.name}\" was left out by your selection.")
             continue
         a, s = kept(project, t)
+        c = project.build.titles.get(t.id)
+        wish = [x.index for x in t.audio] if c is None else c.audio
         for x, keep, what in [(x, a, "Audio track") for x in t.audio] + [(x, s, "Subtitle track") for x in t.subs]:
             if x.index not in keep:
-                out.append(f"{t.name}: {what.lower()} {x.index + 1} ({track_label(x)}) was left out by your selection.")
+                why = "was left out: a title has room for 8." if what[0] == "A" and x.index in wish else "was left out by your selection."
+                out.append(f"{t.name}: {what.lower()} {x.index + 1} ({track_label(x)}) {why}")
     if not project.build.include_menus and project.menus:
         out.append("The DVD menus were left out by your selection; the player's own title list is used.")
     return out

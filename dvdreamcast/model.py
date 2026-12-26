@@ -8,7 +8,7 @@ Times are milliseconds (int). Coordinates are SOURCE pixels here (e.g. 720x576);
 picture space (player/include/dcfmt.h). Unknown JSON keys are kept in `extra` so newer projects survive a round trip.
 """
 from __future__ import annotations
-import dataclasses, json, types, typing
+import dataclasses, json, os, time, types, typing
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -228,8 +228,17 @@ class Project:
         return json.dumps(dataclasses.asdict(self), indent=1, ensure_ascii=False)
 
     def save(self, path) -> None:
-        with open(path, "w", encoding="utf-8") as f:
+        """The file is replaced only when the new one is complete (it is saved after every choice)."""
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as f:      # Linux file names may not be UTF-8
             f.write(self.to_json())
+        for i in range(20):                       # Windows virus scanners briefly hold new files
+            try:
+                return os.replace(tmp, path)
+            except PermissionError:
+                if i == 19:
+                    raise
+                time.sleep(0.05)
 
     @staticmethod
     def from_json(text: str) -> "Project":
@@ -246,7 +255,7 @@ class Project:
 
     @staticmethod
     def load(path) -> "Project":
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
             return Project.from_json(f.read())
 
 
