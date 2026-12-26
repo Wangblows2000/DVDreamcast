@@ -4,7 +4,7 @@ sched(lines) takes clear, unordered-friendly code, one instruction per string, a
 registers and T are found from the operands; memory accesses only depend on each other when they carry the same tag
 ("mov.l @r1,r0 ;tag", default tag "" = depends on every other untagged access), and at least one is a store.
 "bf L ;out r3 r11" is a side exit: the code at L comes back to the next instruction and touches only the registers named."""
-import re
+import os, re
 
 GROUP = dict(
     MT='mov tst cmp/eq cmp/hi cmp/pl cmp/pz cmp/gt cmp/ge cmp/hs clrt nop',
@@ -56,7 +56,7 @@ class Ins:
                         if s.op in RMW or cmp_ or s.op == 'ftrv': s.r[x] = 1
                         if not cmp_: s.w[x] = lat
                     else: s.r[x] = 1
-        if s.op in ('fmov', 'mov') and not s.mem: s.group = 'LS' if s.op == 'fmov' else 'MT'; [s.w.__setitem__(x, 0) for x in s.w]
+        if s.op in ('fmov', 'mov') and not s.mem and ops[0][0] != '#': s.group = 'LS' if s.op == 'fmov' else 'MT'; [s.w.__setitem__(x, 0) for x in s.w]
         if s.op in ('fldi0', 'fldi1'): s.w = {x: 0 for x in s.w}
         if s.op == 'ftrv':
             f = regs(ops[1]); s.w = {f[i]: 4 + i for i in range(4)}
@@ -65,7 +65,7 @@ class Ins:
         s.lock = 4 if s.op == 'ftrv' else 1
 
 
-def sched(lines, show=None):
+def sched(lines, show=None, tries=int(os.environ.get('SCHED_TRIES', 200))):
     ins = [Ins(l, i) for i, l in enumerate(lines) if l.strip()]
     N = len(ins); pred = [dict() for _ in ins]                       # pred index -> minimum cycle distance
     for j, b in enumerate(ins):
@@ -80,23 +80,33 @@ def sched(lines, show=None):
             if d is not None: pred[j][i] = d
     prio = [0] * N
     for j in range(N - 1, -1, -1):
-        prio[j] += 1
+        prio[j] += 1 if ins[j].op != 'pref' else 12                 # start line fills early
         for i, d in pred[j].items(): prio[i] = max(prio[i], prio[j] + d)
     best = None
-    for seed in range(400):                                          # list scheduling with perturbed priorities, keep the shortest
-        h = lambda j: prio[j] + (((j * 7919 + seed * 104729) * 2654435761 >> 7) % 997) / 997 * (seed % 9) * .7
-        done, order, cyc, fe_free = {}, [], 0, 0
-        while len(done) < N:
-            slot = []
-            while len(slot) < 2:
-                c = [j for j in range(N) if j not in done and all(i in done and done[i] + d <= cyc for i, d in pred[j].items())
-                     and (ins[j].group != 'FE' or cyc >= fe_free)
-                     and (not slot or ins[slot[0]].group != 'CO' and ins[j].group != 'CO'
-                          and (ins[slot[0]].group != ins[j].group or ins[j].group == 'MT'))]
+    succ = [[] for _ in ins]
+    for j in range(N):
+        for i, d in pred[j].items(): succ[i].append((j, d))
+    grp = [x.group for x in ins]
+    for seed in range(tries):                                        # list scheduling with perturbed priorities, keep the shortest
+        h = [prio[j] + (((j * 7919 + seed * 104729) * 2654435761 >> 7) % 997) / 997 * (seed % 9) * .7 for j in range(N)]
+        left = [len(p) for p in pred]; at = [0] * N; ready = [j for j in range(N) if not left[j]]
+        order, cyc, fe_free = [], 0, 0
+        while len(order) < N:
+            first = None
+            while True:
+                c = [j for j in ready if at[j] <= cyc and (grp[j] != 'FE' or cyc >= fe_free)
+                     and (first is None or grp[first] != 'CO' and grp[j] != 'CO' and (grp[first] != grp[j] or grp[j] == 'MT'))]
                 if not c: break
-                j = max(c, key=h); slot.append(j); done[j] = cyc; order.append(j)
-                if ins[j].group == 'FE': fe_free = cyc + ins[j].lock
+                j = max(c, key=h.__getitem__); order.append(j); ready.remove(j)
+                for k, d in succ[j]:
+                    left[k] -= 1; at[k] = max(at[k], cyc + d)
+                    if not left[k]: ready.append(k)
+                if grp[j] == 'FE': fe_free = cyc + ins[j].lock
+                if first is not None: break
+                first = j
             cyc += 1
-        if best is None or cyc < best[0]: best = (cyc, order)
+            if best and cyc > best[0]: break
+        else:
+            if best is None or cyc < best[0]: best = (cyc, order)
     if show: print('%-24s %3d instructions, %3d cycles' % (show, N, best[0]))
     return [ins[j].text for j in best[1]]

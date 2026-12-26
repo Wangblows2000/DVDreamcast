@@ -106,11 +106,13 @@ def _inspect_title(im, t: Title, known: dict):
     for a in t.audio:
         if a.stream_id in s.ac3:
             a.channels, a.sample_rate = s.ac3[a.stream_id]
-    # content check: every long title, for the many short ones the first of each title set speaks for its siblings
-    i = known.get(t.vts) if t.duration_ms < 120000 else None
-    if i is None:
+    # content check with ffmpeg: up to 6 long titles of a title set; the first one speaks for the others and the short ones
+    done = known.setdefault(t.vts, [])
+    if done and (t.duration_ms < 120000 or len(done) >= 6):
+        i = done[0]
+    else:
         i = probe.idet(pieces)
-        known.setdefault(t.vts, i)
+        done.append(i)
     v.scan, film = probe.scan_type(s, i, v.standard == "PAL")
     v.film_fps |= film
     if i and i.crop and v.aspect == "4:3":
@@ -216,6 +218,9 @@ def _analyze(im, progress, cancel) -> Project:
             cl = _CellList()
             for c in seg.cells:
                 cl.add(disc, seg.loc, c)
+            if seg.buttons_cell is not None and cl.ms < 1000:      # the usual still menu
+                known[seg.cells] = (probe.MenuProbe(), cl.ms)
+                return known[seg.cells]
             has = bool(audio_tracks(disc.ifo(seg.loc).menu_audio, disc.pgc(seg.loc).audio_control)) or seg.loc[0] == VTST
             known[seg.cells] = (probe.menu(im.path, cl.cells, has), cl.ms)
         return known[seg.cells]

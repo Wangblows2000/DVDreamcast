@@ -28,10 +28,10 @@ def parser() -> argparse.ArgumentParser:
     g = choose.add_argument_group("choices (default: keep everything; a project file keeps its own choices)")
     g.add_argument("--output", choices=("gdi", "cdi"), help="gdi: optical drive emulators; cdi: burn to CD-R")
     g.add_argument("--profile", choices=("quality", "balanced", "content"))
-    g.add_argument("--titles", metavar="LIST", help="titles to keep, e.g. t001,t003")
+    g.add_argument("--titles", metavar="LIST", help="titles to keep, numbered from 1, e.g. 1,3 or t001,t003")
     g.add_argument("--audio", action="append", metavar="[TITLE:]LIST",
-                   help="audio tracks to keep by number from 0, or none, e.g. 0 or t001:0,1 (repeatable)")
-    g.add_argument("--subs", action="append", metavar="[TITLE:]LIST", help="subtitle tracks to keep, like --audio")
+                   help="audio tracks to keep, numbered from 1 as in analyze, or all, or none, e.g. 1 or t001:1,2 (repeatable)")
+    g.add_argument("--subs", action="append", metavar="[TITLE:]LIST", help="subtitle tracks to keep, numbered from 1, like --audio")
     g.add_argument("--no-menus", action="store_true", help="leave the DVD menus out")
     g.add_argument("--cdr-minutes", type=int, choices=(74, 80))
     g.add_argument("--single-disc", action="store_true", help="never split over several discs")
@@ -60,7 +60,7 @@ class Progress:
     def __call__(self, fraction: float, message: str = ""):
         pct = int(max(0.0, min(1.0, fraction)) * 100)
         if self.tty:
-            sys.stderr.write(f"\r\x1b[K{pct:3d} %  {message[:70]}")
+            sys.stderr.write(f"\r{pct:3d} %  {message[:70]:<70}")      # no ANSI codes: old Windows consoles
             sys.stderr.flush()
         elif message != self.last and pct != self.pct or pct >= self.pct + 5:
             print(f"{pct:3d} %  {message}", file=sys.stderr, flush=True)
@@ -89,12 +89,12 @@ def apply_tracks(project, specs, attr: str, option: str):
         tid, _, lst = spec.rpartition(":")
         targets = find_titles(project, tid) if tid else {t.id for t in project.titles}
         try:
-            want = None if lst == "all" else [] if lst == "none" else [int(x) for x in lst.split(",")]
+            want = None if lst == "all" else [] if lst == "none" else [int(x) - 1 for x in lst.split(",")]
         except ValueError:
-            raise Usage(f"{option} {spec!r}: use track numbers such as 0,1, or all, or none") from None
+            raise Usage(f"{option} {spec!r}: use track numbers such as 1,2, or all, or none") from None
         known = {x.index for t in project.titles if t.id in targets for x in getattr(t, attr)}
         if want and set(want) - known:
-            raise Usage(f"{option} {spec!r}: no track {sorted(set(want) - known)[0]} there (have {sorted(known)})")
+            raise Usage(f"{option} {spec!r}: no track {sorted(set(want) - known)[0] + 1} there (have {[i + 1 for i in sorted(known)]})")
         for t in project.titles:
             if t.id in targets:
                 have = [x.index for x in getattr(t, attr)]
@@ -141,9 +141,9 @@ def describe(p):
         print(f"  {t.id}  {t.name}  [{t.kind}] {report.time_text(t.duration_ms)}, {len(t.chapters)} chapters, "
               f"{v.standard} {v.width}x{v.height} {v.aspect}" + (f" - {t.kind_reason}" if t.kind_reason else ""))
         for a in t.audio:
-            print(f"        audio {a.index}: {report.track_label(a)} ({report.audio_format(a)})")
+            print(f"        audio {a.index + 1}: {report.track_label(a)} ({report.audio_format(a)})")
         for s in t.subs:
-            print(f"        subtitle {s.index}: {report.track_label(s)}")
+            print(f"        subtitle {s.index + 1}: {report.track_label(s)}")
     for m in p.menus:
         print(f"  {m.id}  menu: {m.name or m.domain}, {len(m.buttons)} buttons")
     for n in p.source.notes + p.nav.notes:
@@ -213,6 +213,7 @@ def run(args, backend, cancel) -> int:
         result = backend.build(project, bk.work_dir(project), progress=pr, cancel=cancel)
     finally:
         pr.done()
+    bk.tidy(project, result, out)
     html_path, json_path = backend.report(project, result, out)
     good = show_checks(result.checks) and result.ok
     for i in result.images:
@@ -223,12 +224,19 @@ def run(args, backend, cancel) -> int:
 
 
 def main(argv=None, backend=None) -> int:
+    for stream in (sys.stdout, sys.stderr):     # a cp1252 pipe must not crash on a DVD's own names
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     ap = parser()
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
-    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(message)s")
+    handler = logging.StreamHandler()      # level on the handler: the engine lowers the logger's level for build.log
+    handler.setLevel(logging.INFO if args.verbose else logging.WARNING)
+    logging.basicConfig(handlers=[handler], format="%(message)s")
+    if args.verbose:
+        logging.getLogger("dvdreamcast").setLevel(logging.INFO)
     cancel = threading.Event()
 
     def stop(*_):

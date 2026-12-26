@@ -1,10 +1,9 @@
 """The only door to the converter's public API (docs/ARCHITECTURE.md). Imports are lazy so that the window opens even
 when a part is broken, and tests can pass a fake object with the same methods. No Qt here: cli.py uses it too."""
 from __future__ import annotations
-import subprocess, sys, tempfile
+import logging, shutil
 from pathlib import Path
 
-SECTOR = 2048
 # Used only if media.limits cannot be read: (low, high) of the advanced overrides.
 FALLBACK_LIMITS = {"video_kbps": (300, 6000), "video_width": (160, 640), "video_height": (128, 480),
                    "audio_rate": (22050, 32000, 44100)}
@@ -32,7 +31,17 @@ class Backend:
         return report.write(project, result, out_dir)
 
     def limits(self) -> dict:
-        return dict(FALLBACK_LIMITS)
+        """Ranges of the advanced settings: no higher than what the player decodes in real time (media.limits)."""
+        out = dict(FALLBACK_LIMITS)
+        try:
+            from dvdreamcast.media import limits
+            best = [limits.max_format(fps, a, "quality") for fps in (24, 25, 30) for a in ("4:3", "16:9")]
+        except (ImportError, AttributeError, KeyError, ValueError) as e:
+            logging.getLogger("dvdreamcast").warning("player limits not available: %s", e)
+            return out
+        for i, key in enumerate(("video_width", "video_height", "video_kbps")):
+            out[key] = (out[key][0], max(b[i] for b in best))
+        return out
 
     def ffmpeg(self) -> str | None:
         try:
@@ -42,23 +51,56 @@ class Backend:
         except Exception:
             return None
 
-    def thumbnail(self, iso, sector: int, out_png, width: int = 192) -> bool:
-        """One frame of the video starting at an ISO sector, as PNG. False when it cannot be made (never raises)."""
-        ff = self.ffmpeg()
-        if not ff:
-            return False
+    def menu_thumbnail(self, iso, menu, out_png) -> bool:
+        """The menu as the player first shows it: the picture, the subpicture overlay and the default button in its
+        selected state, as PNG. False when there is no picture (never raises)."""
         try:
-            with tempfile.TemporaryDirectory(prefix="dvdc-thumb-") as d:
-                vob = Path(d) / "clip.vob"
-                with open(iso, "rb") as f:
-                    f.seek(sector * SECTOR)
-                    vob.write_bytes(f.read(3 * 1024 * 1024))
-                subprocess.run([ff, "-v", "error", "-y", "-i", str(vob), "-frames:v", "1", "-vf",
-                                f"scale={width}:{width * 3 // 4}", str(out_png)], capture_output=True, timeout=30,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
-            return Path(out_png).is_file()
-        except (OSError, subprocess.SubprocessError):
+            from dvdreamcast.media import menus, source
+            raw = Path(out_png).with_suffix(".frame.png")
+            menus._still(iso, source.scan(iso, menu.cells), menu, raw, None)
+            ok = _highlight(iso, menu, raw, Path(out_png))
+            raw.unlink(missing_ok=True)
+            return ok
+        except Exception as e:           # a missing preview must never stop anything
+            logging.getLogger("dvdreamcast").info("no preview for menu %s: %s", menu.id, e)
             return False
+
+
+def _highlight(iso, menu, frame: Path, out: Path) -> bool:
+    import numpy as np
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QImage
+    from dvdreamcast.media import subs
+    height = 576 if menu.video.height in (576, 288) else 480           # the raster of the subpictures
+    img = QImage(str(frame))
+    if img.isNull():
+        return False
+    img = img.scaled(720, height, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation) \
+             .convertToFormat(QImage.Format.Format_RGB888)
+    rgb = np.frombuffer(img.constBits(), np.uint8).reshape(height, img.bytesPerLine())[:, :2160] \
+            .reshape(height, 720, 3).astype(np.float32)
+    try:
+        ev = subs.menu_event(iso, menu)
+        if ev is not None:
+            over = subs.colours(menu.palette, ev.color, ev.contrast)[ev.pixels]      # premultiplied RGBA
+            if menu.buttons:
+                b = menu.buttons[min(max(menu.default_button, 0), len(menu.buttons) - 1)]
+                bx, by = 720 / menu.video.width, height / menu.video.height
+                x0, x1 = max(round(b.x0 * bx) - ev.x, 0), min(round((b.x1 + 1) * bx) - ev.x, ev.w)
+                y0, y1 = max(round(b.y0 * by) - ev.y, 0), min(round((b.y1 + 1) * by) - ev.y, ev.h)
+                if x1 > x0 and y1 > y0:
+                    over[y0:y1, x0:x1] = subs.colours(menu.palette, b.select_color,
+                                                      b.select_alpha)[ev.pixels[y0:y1, x0:x1]]
+            w, h = min(ev.w, 720 - ev.x), min(ev.h, height - ev.y)
+            part, o = rgb[ev.y:ev.y + h, ev.x:ev.x + w], over[:h, :w]
+            part[:] = o[..., :3] * 255 + part * (1 - o[..., 3:])
+    except Exception as e:                # show the picture even if the overlay cannot be read
+        logging.getLogger("dvdreamcast").info("no highlight for menu %s: %s", menu.id, e)
+    data = np.ascontiguousarray(rgb.clip(0, 255).astype(np.uint8))
+    shown = QImage(data.data, 720, height, 2160, QImage.Format.Format_RGB888)
+    size = (640, 360) if menu.video.aspect == "16:9" else (640, 480)
+    return shown.scaled(*size, Qt.AspectRatioMode.IgnoreAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation).save(str(out))
 
 
 def work_dir(project) -> Path:
@@ -66,9 +108,26 @@ def work_dir(project) -> Path:
     return Path(project.build.output_dir or ".").resolve() / f"dvdreamcast-work-{project.project_id & 0xFFFFFFFF:08x}"
 
 
+def tidy(project, result, out_dir) -> None:
+    """After a good build: keep the log next to the disc and remove the (large) work folder."""
+    work = work_dir(project)
+    if not (result.ok and result.images and work.is_dir()) or project.extra.get("keep_work") \
+            or any(work in Path(i).resolve().parents for i in result.images):
+        return
+    log = Path(result.log_path) if result.log_path else None
+    if log and log.is_file():
+        kept = Path(out_dir).resolve() / f"{Path(result.images[0]).stem}_build.log"
+        try:
+            shutil.copyfile(log, kept)
+        except OSError:
+            return
+        result.log_path = str(kept)
+    shutil.rmtree(work, ignore_errors=True)
+
+
 def user_error(e: BaseException) -> str | None:
     """The message of errors that are written for users; None for program faults."""
-    if type(e).__name__ in ("DvdError", "BuildError", "ProjectError", "ImageError", "MediaError", "ToolError"):
+    if {c.__name__ for c in type(e).__mro__} & {"DvdError", "BuildError", "ProjectError", "ImageError", "MediaError"}:
         return str(e)
     if isinstance(e, OSError):
         if e.errno == 28:

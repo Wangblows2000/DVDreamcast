@@ -334,14 +334,15 @@ class ReviewPage(Page):
         for n, m in enumerate(p.menus):
             cell = QVBoxLayout()
             pic = set_name(label("No picture", "muted"), f"Picture of {m.name or m.id}")
-            pic.setFixedSize(em * 8, em * 6)
+            pic.setFixedSize(em * 16, em * 12)
             pic.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.thumbs[m.id] = pic
+            pic.setToolTip("\n".join(b.label for b in m.buttons if b.label))
             cell.addWidget(pic)
             cell.addWidget(label(f"{m.name or 'Menu'}\n{len(m.buttons)} button{'s' * (len(m.buttons) != 1)}"
                                  + (f", {report.lang_name(m.lang)}" if m.lang else "")))
             cell.addStretch(1)
-            grid.addLayout(cell, n // 3, n % 3)
+            grid.addLayout(cell, n // 2, n % 2)
         card.box.addLayout(grid)
         return card
 
@@ -352,17 +353,18 @@ class ReviewPage(Page):
     def _load_thumbs(self, p):
         if self.thumb_task:
             self.thumb_task.cancel.set()
-        jobs = [(m.id, m.cells[0].first_sector) for m in p.menus[:48] if m.cells]
+        jobs = [m for m in p.menus[:48] if m.cells]
         if not jobs:
             return
         backend, out, iso = self.win.backend, self.win.thumb_dir, p.source.path
 
         def work(task):
-            for n, (mid, sector) in enumerate(jobs):
+            for n, menu in enumerate(jobs):
+                mid = menu.id
                 if task.cancel.is_set():
                     break
                 png = out / f"{p.project_id & 0xFFFFFFFF:08x}-{n}-{mid}.png"
-                if backend.thumbnail(iso, sector, png):
+                if backend.menu_thumbnail(iso, menu, png):
                     task.item.emit((p, mid, str(png)))
 
         self.thumb_task = Task(work, self)
@@ -621,23 +623,21 @@ class BuildPage(Page):
             out = Path(project.build.output_dir)
             out.mkdir(parents=True, exist_ok=True)
             result = backend.build(project, work, progress=task.progress, cancel=task.cancel)
+            bk.tidy(project, result, out)
             try:
                 paths = backend.report(project, result, out)
             except Exception:          # the disc exists; a report problem must not hide it
                 logging.getLogger("dvdreamcast").exception("The report could not be written")
                 paths = None
-            # intermediate files are large: remove them once the images are safely elsewhere
-            if result.ok and result.images and not any(work in Path(i).resolve().parents for i in result.images) \
-                    and not (result.log_path and work in Path(result.log_path).resolve().parents):
-                shutil.rmtree(work, ignore_errors=True)
             return project, result, paths
 
         win.settings["pending_build"] = {"project": str(win.project_path), "work_dir": str(work),
                                          "name": project.build.output_name}
         self.relay = LogRelay()
+        self.relay.setLevel(logging.WARNING)      # the engine's info lines are for build.log
         self.relay.line.connect(self.log.appendPlainText)
         logging.getLogger("dvdreamcast").addHandler(self.relay)
-        self.stage, self.started = "", time.monotonic()
+        self.stage, self.seen, self.started = "", set(), time.monotonic()
         self.overall.setValue(0)
         self.step_bar.setRange(0, 0)
         self.step_bar.show()
@@ -675,7 +675,9 @@ class BuildPage(Page):
         if name and name != self.stage:
             self.stage = name
             self.step.setText(breakable(name))
-            self.log.appendPlainText(name)
+            if name not in self.seen:
+                self.seen.add(name)
+                self.log.appendPlainText(name)
 
     def _tick(self):
         f, t = self.overall.value() / 1000, time.monotonic() - self.started
@@ -746,6 +748,13 @@ class ResultPage(Page):
             text += f", built in {report.span_text(r.seconds)}"
         card = Card()
         card.add(label(text, "h2"), *[label(str(i)) for i in r.images])
+        several = len(r.images) > 1
+        if good and r.estimate.output == "gdi":
+            card.add(label(f"To play it: copy {'each disc folder' if several else 'the folder that holds this file'} to "
+                           "your drive emulator’s memory card, or open the .gdi file in an emulator."))
+        elif good:
+            card.add(label(f"To play it: burn {'each .cdi file to its own CD-R' if several else 'the .cdi file to a CD-R'} "
+                           "with a program that understands CDI images."))
         for head, items in (("Changed", r.modified), ("Left out", r.removed), ("Not supported", r.unsupported)):
             if items:
                 card.add(label(f"{head}: " + "; ".join(items)))
@@ -758,7 +767,12 @@ class ResultPage(Page):
         if not self.win.report_paths:
             self.lay.addWidget(label("The report could not be written.", "bad"))
         checks = Card()
-        checks.add(label("Checks", "h2"))
+        passed = sum(c.ok for c in r.checks)
+        checks.add(label("Checks", "h2"),
+                   label(f"{passed} of {len(r.checks)} automatic checks passed." if r.checks else "No checks were reported."))
+        rest = QWidget()                      # passed checks are detail: shown on request
+        rest_lay = QVBoxLayout(rest)
+        rest_lay.setContentsMargins(0, 0, 0, 0)
         for c in r.checks:
             word, style = ("Passed", "good") if c.ok else \
                 {"error": ("Failed", "bad"), "warning": ("Warning", "warn")}.get(c.level, ("Note", "muted"))
@@ -767,9 +781,14 @@ class ResultPage(Page):
             tag.setMinimumWidth(self.fontMetrics().horizontalAdvance("Warning") + 16)
             line.addWidget(tag, 0, Qt.AlignmentFlag.AlignTop)
             line.addWidget(label(c.name + (f": {c.detail}" if c.detail else "")), 1)
-            checks.box.addLayout(line)
-        if not r.checks:
-            checks.add(label("No checks were reported.", "muted"))
+            (rest_lay if c.ok else checks.box).addLayout(line)
+        if passed:
+            self.all_checks = set_name(QPushButton("Show all checks"), "Show all checks")
+            self.all_checks.setCheckable(True)
+            self.all_checks.toggled.connect(rest.setVisible)
+            checks.box.addLayout(row(self.all_checks))
+        checks.add(rest)
+        rest.hide()
         self.lay.addWidget(checks)
         conf = Card("banner")
         conf.add(label("What has been checked, and what has not", "h2"),

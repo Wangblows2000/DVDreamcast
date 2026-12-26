@@ -2,7 +2,7 @@
 from __future__ import annotations
 from pathlib import Path
 import numpy as np
-from . import adpcm, source, tools
+from . import MediaError, adpcm, source, tools
 
 ITU_GAIN = 1 + 2 * 0.7071              # undoes the decoder's own scaling, so the coefficients are 1 / 0.707 / 0.707
 
@@ -38,8 +38,24 @@ def encode(iso, tl: source.Timeline, stream: int, channels: int, rate: int, part
         tools.run(["-filter_complex", g, *maps], progress=rep, cancel=cancel)
         return 0
     down = ["-downmix", "stereo"] if channels > 2 and stream < 0x90 else []        # AC3 and DTS mix with their own coefficients
-    tools.run(["-copyts", *down, "-f", "mpeg", "-i", "pipe:0", "-filter_complex", f"[0:a:0]{chain(rate, channels, mono)}," + split, *maps],
-              feed=source.packs(iso, tl, stream, count), progress=rep, cancel=cancel)
+    feed = lambda: source.packs(iso, tl, stream, count)
+    graph = f"[0:a:0]{chain(rate, channels, mono)}," + split
+    try:
+        # -reinit_filter 0: a change of the channel layout must not silently restart the filters (and with them the clock)
+        tools.run(["-copyts", *down, "-reinit_filter", 0, "-f", "mpeg", "-i", "pipe:0", "-filter_complex", graph, *maps],
+                  feed=feed(), progress=rep, cancel=cancel)
+        return count[0]
+    except MediaError as e:
+        if "Changing audio frame properties" not in str(e):
+            raise
+    # rare: mono and stereo/5.1 parts in one track. Bring everything to 48 kHz stereo first, keeping the time stamps.
+    count[0], tmp = 0, Path(str(outs[0]) + ".part.nut")
+    try:
+        tools.run(["-copyts", *down, "-f", "mpeg", "-i", "pipe:0", "-map", "0:a:0", "-af", "aresample=48000:ochl=stereo:rematrix_maxval=1.0",
+                   "-c:a", "pcm_s16le", "-f", "nut", tmp], feed=feed(), cancel=cancel)
+        tools.run(["-copyts", "-i", tmp, "-filter_complex", graph, *maps], progress=rep, cancel=cancel)
+    finally:
+        tmp.unlink(missing_ok=True)
     return count[0]
 
 

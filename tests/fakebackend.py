@@ -128,7 +128,8 @@ class FakeBackend:
     def limits(self):
         return dict(FALLBACK_LIMITS)
 
-    def thumbnail(self, iso, sector, out_png, width=192):
+    def menu_thumbnail(self, iso, menu, out_png):
+        sector, width = menu.cells[0].first_sector, 192
         from PIL import Image, ImageDraw
         im = Image.new("RGB", (width, width * 3 // 4), ((sector * 53) % 200, 60, 140))
         ImageDraw.Draw(im).rectangle((20, 90, 170, 120), fill=(240, 200, 60))

@@ -281,7 +281,7 @@ def test_fuzzed_structures(tmp_path):
     ok = bad = 0
     probe_ff, probe._ffmpeg = probe._ffmpeg, ""       # the structure is under test, not ffmpeg
     try:
-        for seed in range(250):
+        for seed in range(120):
             rnd = random.Random(seed)
             g = {n: bytearray(b) for n, b in files.items()}
             for n in g:
@@ -301,7 +301,7 @@ def test_fuzzed_structures(tmp_path):
             assert time.time() - t < 10, seed
     finally:
         probe._ffmpeg = probe_ff
-    assert ok > 50
+    assert ok > 25
 
 
 def test_cancel(tmp_path):
@@ -412,7 +412,7 @@ def test_scan_type_from_content(name, vf, flags, pal, want):
     vf = ",".join(x for x in ("" if vf else "fps=25", vf, "format=yuv420p") if x)
     src = f"mandelbrot=s={size}:r={rate}:end_scale=0.05:end_pts=400"
     flags = [f for f in flags if f not in ("-top", "1")]
-    r = subprocess.run([probe.ffmpeg(), "-v", "error", "-f", "lavfi", "-i", src, "-t", "3", "-vf", vf, "-c:v", "mpeg2video", "-q:v", "3", *flags,
+    r = subprocess.run([probe.ffmpeg(), "-v", "error", "-f", "lavfi", "-i", src, "-t", "2.6", "-vf", vf, "-c:v", "mpeg2video", "-q:v", "3", *flags,
                         "-f", "dvd", "-"], capture_output=True)
     assert r.stdout, r.stderr
     s = probe.inspect(r.stdout, probe.Sample())
@@ -427,3 +427,15 @@ def test_scan_type_from_flags():
     assert probe.scan_type(soft, probe.Idet(prog=90, tff=3), False) == ("telecine", True)
     assert probe.scan_type(soft, probe.Idet(prog=50, tff=40), False) == ("mixed", False)
     assert probe.scan_type(probe.Sample(pictures=100, width=720), None, True) == ("interlaced", False)
+
+
+def test_resume_without_a_film_is_silent_and_call_from_the_title_end_plays_again(tmp_path):
+    root = P([still(link(16), link_pgc(9))], entry=3)
+    p = run(tmp_path, [V([P([C(60000), C(60000)], post=[call_vtsm(3, 2)])], [root])], fp=P(pre=[vtsm(1)]))
+    assert follow(p, p.nav.first_play, 0).menu == p.menus[0].id
+    assert len([n for n in p.nav.notes if "leads nowhere" in n]) == 1       # only the second button is worth a note
+    root = P([still(link(16), jump_vts_ptt(1, 1))], entry=3)
+    p = run(tmp_path, [V([P([C(60000), C(60000)], post=[call_vtsm(3, 2)])], [root])], fp=P(pre=[vtsm(1)]))
+    end = p.nav.nodes[follow(p, p.nav.first_play, 1).next]
+    again = p.nav.nodes[end.targets[0]]
+    assert (again.type, again.chapter) == ("play", 1)

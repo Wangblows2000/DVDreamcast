@@ -202,8 +202,9 @@ def scan_type(s: Sample, i: Idet | None, pal: bool) -> tuple[str, bool]:
     comb = (i.tff + i.bff) / (i.tff + i.bff + i.prog)
     if soft:
         return ("telecine", True) if comb < 0.1 else ("mixed", False)
-    if not pal and i.repeated / max(i.repeated + i.neither, 1) > 0.25 and 0.15 < comb < 0.75:
-        return "telecine", True                    # hard 3:2: every fifth top and bottom field repeats
+    if not pal and i.repeated / max(i.repeated + i.neither, 1) > 0.25 and comb > 0.15:
+        return "telecine", True                    # hard 3:2: every fifth top and bottom field repeats;
+                                                   # real interlaced video never repeats a field
     return ("progressive" if comb < 0.05 else "interlaced" if comb > 0.6 else "mixed"), False
 
 
@@ -214,7 +215,7 @@ class MenuProbe:
     black: bool = False
 
 
-def menu(path, cells, has_audio: bool, max_bytes=32 << 20) -> MenuProbe:
+def menu(path, cells, has_audio: bool, max_bytes=16 << 20) -> MenuProbe:
     """Decodes a menu at postage-stamp size: does it move, is it black, does it make a sound."""
     f = open_cells(path, cells)
 

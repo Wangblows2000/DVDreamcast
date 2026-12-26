@@ -38,7 +38,7 @@ class Regs:
         self.s[15] = 0x7CFC                           # decodes every audio format
         self.s[16] = self.s[18] = EN
         self.s[20] = 0xFF                             # all regions
-        self.rsm = None
+        self.rsm = None               # resume information: set by explore.py
         self.set_a = self.set_s = None
         self.steps = self.rnd = 0
         self.notes = set()
@@ -259,6 +259,34 @@ def live_registers(cmds) -> set:
         if not new:
             return live
         live |= new
+
+
+def compile_flow(cmd: bytes):
+    """For the live register analysis: (conditional, registers read (bit mask), [(source mask, destination)] of its
+    assignments, destination that is overwritten for certain or None, goto line or 0, link or None, ends the list)."""
+    v = int.from_bytes(cmd, "big")
+    t = v >> 61
+    if t == 7:
+        return False, 0, [], None, 0, None, False
+    reads, moves = register_flow(cmd)
+    mask = sum(1 << x for x in reads if x < 16)
+    mv = [(1 << s if s < 16 else 0, d) for s, d in moves]
+    cond, kill, line, link, end = bool(_cond_refs(v)[0]), None, 0, None, False
+    if t == 0:
+        op = bits(v, 51, 4)
+        line, end = bits(v, 7, 8) if op in (1, 3) else 0, op == 2
+    elif t == 1:
+        link = _jump(v) if bits(v, 60, 1) else _link(v)
+    elif t == 2:
+        link = _link(v)
+        if not cond and bits(v, 59, 4) == 3:
+            kill = bits(v, 19, 4)
+    else:
+        op, dst, _, _, _ = _set_refs(v)
+        link = _link(v) if t == 3 else _linksub(v)
+        if op in (1, 8) and (t == 4 or not cond):      # type 4 sets before it compares
+            kill = dst
+    return cond, mask, mv, kill, line, link, end
 
 
 def _ref(x):

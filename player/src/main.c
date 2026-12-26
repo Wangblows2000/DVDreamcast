@@ -575,7 +575,7 @@ static void draw_app(void) {
     } else if (mode == A_PLAY && (info || st == E_SCAN || (st == E_PAUSED && now_ms() - still < 3000))) {
         char l[160], sp[8]; int s = eng_scan_speed(); snprintf(sp, sizeof sp, "x%d", abs(s));
         snprintf(l, sizeof l, "Chapter %d/%d", ch_at(eng_ms()) + 1, chapters());
-        if (P.audio >= 0) snprintf(l + strlen(l), sizeof l - strlen(l), "   Audio: %s", tname(&M.audio[T()->first_audio + P.audio]));
+        if (P.audio >= 0) snprintf(l + strlen(l), sizeof l - strlen(l), "   %s", tname(&M.audio[T()->first_audio + P.audio]));
         if (T()->sub_count) snprintf(l + strlen(l), sizeof l - strlen(l), "   Sub: %s", P.sub < 0 ? "off" : tname(&M.sub[T()->first_sub + P.sub]));
         ui_info(s > 0 ? IC_FF : s < 0 ? IC_REW : st == E_PAUSED ? IC_PAUSE : IC_PLAY, s ? sp : NULL, mstr(T()->name_str), l, eng_ms(), T()->duration_ms);
     }
@@ -621,7 +621,7 @@ static void boot(void) {                                                /* a dis
     }
     if (M.h->disc_count > 1) logf_("disc %d of %d", M.h->disc_index, M.h->disc_count);
     apply_display();
-    logf_("ready");
+    { extern const char dvdc_format_mark[]; logf_("format %s", dvdc_format_mark); } logf_("ready");
     const save_pos *s = save_find(M.h->project_id);
     if (s && s->title < M.h->titles.count && s->ms < M.title[s->title].duration_ms) {
         char q[160]; static const char *const o[] = { "Resume", "Start over" }; const dcm_title *t = &M.title[s->title];

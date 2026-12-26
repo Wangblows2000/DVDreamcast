@@ -127,7 +127,7 @@ class MainWindow(QMainWindow):
                                     and (i < BUILD or (i == RESULT and self.result is not None))) or i == IMPORT
             b.setEnabled(ok and not (self.building and i != BUILD))
             b.setChecked(i == self.step)
-        self.back.setVisible(self.step in (REVIEW, OUTPUT, SUMMARY, BUILD))
+        self.back.setVisible(self.step in (REVIEW, OUTPUT, SUMMARY, BUILD) and not self.building)
         self.back.setEnabled(not self.building)
         self.next.setVisible(self.step < BUILD)
         self.next.setText(page.next_text)

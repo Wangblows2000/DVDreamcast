@@ -120,7 +120,7 @@ class Button:
 @dataclass
 class Menu:
     id: str = "m001"
-    domain: str = "VMGM"              # VMGM | VTSM
+    domain: str = "VMGM"              # VMGM | VTSM | VTS (a picture with buttons inside the title area, e.g. a gallery)
     vts: int = 0
     lang: str = ""
     pgcn: int = 1

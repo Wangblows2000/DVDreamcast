@@ -27,31 +27,31 @@ def convert(iso, menu, number: int, size, fps: Fraction, kbps: int, work: Path, 
     tl = source.scan(iso, menu.cells, cancel)
     ev = subs.menu_event(iso, menu)
     overlay, buttons = subs.menu_images(menu, ev)
-    stem = work / out.stem
-    m1v, what = stem.with_suffix(".m1v"), []
+    tmp = lambda ext: work / (out.stem + ext)
+    m1v, what = tmp(".m1v"), []
     has_audio = menu.has_audio and bool(menu.audio)
     W, H = size
     if menu.still:
-        png = stem.with_suffix(".png")
+        png = tmp(".png")
         _still(iso, tl, menu, png, cancel)
         # with sound the picture must last as long as the sound; repeated pictures cost almost nothing
         fps = Fraction(5) if has_audio else encset.STILL_FPS
         frames = max(1, round(tl.seconds * 5)) if has_audio else 1
         tools.run(["-loop", 1, "-framerate", fps.numerator, "-i", png, "-vf",
-                   f"scale={W}:{H}:flags=lanczos+accurate_rnd+full_chroma_int:{encset.SCALE_COLOUR},setsar=1,format=yuv420p",
+                   f"scale={W}:{H}:flags=lanczos+accurate_rnd+full_chroma_int:{encset.SCALE_COLOUR},{encset.TAIL}",
                    "-frames:v", frames, "-c:v", "mpeg1video", "-strict", -1, "-g", 5, "-bf", 0, "-flags", "+cgop", "-sc_threshold",
-                   1000000000, "-qscale:v", 2, "-mbd", "rd", "-trellis", 2, *encset.ENCODER_ARGS, "-f", "mpeg1video", m1v], cancel=cancel)
+                   1000000000, "-qscale:v", 2, "-mbd", "rd", "-trellis", 2, "-f", "mpeg1video", m1v], cancel=cancel)
         what.append("still picture")
     else:
         v = menu.video
         fl, fps, _, _ = video.field_filters(v.scan, v.film_fps, Fraction(v.fps_num, v.fps_den), source.picture_flags(iso, tl), deint)
         frames = max(1, round(tl.seconds * fps))
-        video.encode(iso, tl, video.VideoSpec(W, H, fps, frames, kbps, fl), v.standard, m1v, progress, cancel)
+        video.encode(iso, tl, video.VideoSpec(W, H, fps, frames, kbps, v.aspect, fl), v.standard, m1v, progress, cancel)
         what.append(f"moving background {W}x{H}")
     tracks = []
     if has_audio:
         a = menu.audio[0]
-        w = stem.with_suffix(".wav")
+        w = tmp(".wav")
         ch = 1 if a.channels == 1 else 2
         need = dcv.blocks_needed(frames, fps.numerator, fps.denominator, 44100)
         audio.encode(iso, tl, a.stream_id, a.channels, 44100, [(0, need)], [w], cancel=cancel)

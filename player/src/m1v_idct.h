@@ -41,12 +41,12 @@ const float m1v_idct_c[] __attribute__((aligned(32))) = {
     0.415734806f, -0.097545161f, -0.490392640f, -0.277785117f,
     0.277785117f, -0.490392640f, 0.097545161f, 0.415734806f,
     0.097545161f, -0.277785117f, 0.415734806f, -0.490392640f,
-    /* [128] rounding: MA, MB */
-    12582912.0f, 12629184.0f,
+    /* [128] rounding: MA (twice), MB (twice) */
+    12582912.0f, 12582912.0f, 12629184.0f, 12629184.0f,
 };
-#if !defined __sh__ || defined M1V_PORTABLE_IDCT
+#if !defined __sh__ || defined M1V_PORTABLE
 #define MA m1v_idct_c[128]
-#define MB m1v_idct_c[129]
+#define MB m1v_idct_c[130]
 /* v = m * v, m by columns. Accumulated in double like the FPU model of the emulator. */
 ALWAYS void ftrv(const float *m, float *v) {
     float r[4];

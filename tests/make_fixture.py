@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from dvdreamcast import model
 from dvdreamcast.build import dcv, manifest
-from dvdreamcast.media import adpcm, bitmap, tools
+from dvdreamcast.media import bitmap, encset, tools
 
 PID = 0xDC0F1C5E
 
@@ -43,9 +43,9 @@ def video(path, w, h, fps, frames, src, label, chapters=()):
     gop = 3 * round(eval(fps) / 6) + 1                                # 1 + n * (B B P): whole mini-groups
     num, _, den = fps.partition("/")
     kf = "+".join(f"eq(n,{c})" for c in chapters)
-    tools.run(["-f", "lavfi", "-i", f"{src}=s={w}x{h}:r={fps}", "-vf", vf, "-frames:v", frames, "-c:v", "mpeg1video",
+    tools.run(["-f", "lavfi", "-i", f"{src}=s={w}x{h}:r={fps}", "-vf", f"{vf},scale={encset.SCALE_COLOUR},{encset.TAIL}", "-frames:v", frames, "-c:v", "mpeg1video",
                "-g", gop, "-bf", 2, "-flags", "+cgop", "-sc_threshold", 1000000000, "-b:v", "1500k", "-maxrate", "2500k", "-bufsize", "1200k",
-               "-pix_fmt", "yuv420p", *(["-force_key_frames", "expr:" + kf] if kf else []), "-f", "mpeg1video", path])
+               *(["-force_key_frames", "expr:" + kf] if kf else []), "-f", "mpeg1video", path])
     return int(num), int(den or 1)
 
 
@@ -102,7 +102,7 @@ def make_menu(out, tmp, n, H, labels, still, seconds, title):
     frames = 1 if still else round(seconds * num / den)
     if still:
         bg.resize((W, Hc), Image.Resampling.LANCZOS).save(tmp / "bg.png")
-        tools.run(["-i", tmp / "bg.png", "-frames:v", 1, "-r", 25, "-c:v", "mpeg1video", "-qscale:v", 2, "-pix_fmt", "yuv420p",
+        tools.run(["-i", tmp / "bg.png", "-frames:v", 1, "-r", 25, "-c:v", "mpeg1video", "-vf", f"scale={encset.SCALE_COLOUR},{encset.TAIL}", "-qscale:v", 2, "-pix_fmt", "yuv420p",
                    "-flags", "+cgop", "-sc_threshold", 1000000000, "-f", "mpeg1video", m1v])
     else:
         video(m1v, W, Hc, fps, frames, "testsrc2", "")

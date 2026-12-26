@@ -46,6 +46,7 @@ typedef struct { pvr_ptr_t vram; uint16_t w, h, tw, th; int bank; } tex;   /* 4 
 typedef struct { float x, y, w, h; } rectf;
 void gfx_init(bool hz50);
 void gfx_shutdown(void);
+extern mutex_t gfx_ta;                                    /* yuvrow.c: scene submission against YUV conversion */
 extern float gfx_hz;                                       /* real field rate */
 void gfx_wait_vblank(void);
 extern volatile uint32_t gfx_fields;

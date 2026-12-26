@@ -12,7 +12,7 @@ static float zpos;
 static tex fonts[2], icons;
 static uint64_t banks;                                 /* used 16-entry palette banks */
 static struct { pvr_ptr_t p; int bank; uint32_t when; } dead[96];
-static uint16_t spread[1024];                          /* bits of n moved to the even positions */
+static uint32_t spread[1024];                          /* bits of n moved to the even positions */
 static uint8_t *scratch;                               /* 1024 x 512 at 4 bpp */
 
 static void on_vblank(uint32_t c, void *d) {
@@ -82,7 +82,7 @@ int gfx_hz_auto(void) {                                /* VGA is always 60; 50 o
 void gfx_init(bool hz50) {
     static bool once; int8_t cable = vid_check_cable();
     if (!once) {
-        for (int i = 0; i < 1024; i++) { uint32_t v = 0; for (int k = 0; k < 8; k++) v |= (i >> k & 1) << (2 * k); spread[i] = v; }
+        for (int i = 0; i < 1024; i++) { uint32_t v = 0; for (int k = 0; k < 10; k++) v |= (uint32_t)(i >> k & 1) << (2 * k); spread[i] = v; }
         scratch = memalign(32, 1024 * 512 / 2);
         vblank_handler_add(on_vblank, NULL); once = true;
     }
@@ -106,11 +106,12 @@ void gfx_shutdown(void) {
 bool gfx_begin(void) {
     if (pvr_check_ready() < 0) return false;
     reap(false);
+    mutex_lock(&gfx_ta);
     pvr_scene_begin(); pvr_list_begin(PVR_LIST_OP_POLY); zpos = 1; hdr_solid = false;
     return true;
 }
 void gfx_overlays(void) { pvr_list_finish(); pvr_list_begin(PVR_LIST_TR_POLY); }
-void gfx_end(void) { pvr_list_finish(); pvr_scene_finish(); }
+void gfx_end(void) { pvr_list_finish(); pvr_scene_finish(); pvr_wait_ready(); mutex_unlock(&gfx_ta); }   /* ready = the render runs */
 
 static void quad(float x, float y, float w, float h, float u0, float v0, float u1, float v1, uint32_t c0, uint32_t c1) {
     pvr_vertex_t v[4] = {

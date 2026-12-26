@@ -76,10 +76,10 @@ def test_cli(tmp_path, iso, capsys):
     b = FakeBackend()
     pj = tmp_path / "project.json"
     assert cli.main(["analyze", str(iso), "-o", str(pj)], b) == 0
-    assert "subtitle 1: German" in capsys.readouterr().out
-    assert cli.main(["estimate", str(pj), "--output", "cdi", "--audio", "t001:0", "--subs", "none"], b) == 0
+    assert "subtitle 2: German" in capsys.readouterr().out
+    assert cli.main(["estimate", str(pj), "--output", "cdi", "--audio", "t001:1", "--subs", "none"], b) == 0
     assert cli.main(["estimate", str(pj), "--json"], b) == 0
-    assert cli.main(["build", str(pj), "--output", "cdi", "--profile", "content", "--titles", "1", "--audio", "0",
+    assert cli.main(["build", str(pj), "--output", "cdi", "--profile", "content", "--titles", "1", "--audio", "1",
                      "--out", str(tmp_path / "out")], b) == 0
     out = capsys.readouterr().out
     assert "Not tested on a real console" in out

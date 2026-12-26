@@ -15,18 +15,16 @@ typedef uint32_t __attribute__((may_alias)) u32a;
 typedef uint16_t __attribute__((may_alias)) u16a;
 
 #ifdef __sh__
-/* shift left by n (n < 0: logical right, -32 gives 0) */
+/* shift left by n (n < 0: logical right) */
 ALWAYS uint32_t shld(uint32_t v, int n) { __asm__("shld %1,%0" : "+r"(v) : "r"(n)); return v; }
 ALWAYS uint32_t be16(const uint8_t *p) {
     uint32_t v = *(const u16a *)p; __asm__("swap.b %0,%0\n\textu.w %0,%0" : "+r"(v)); return v;
 }
-#define PREF(p) __asm__ __volatile__("pref @%0" : : "r"(p))
 /* claim a cache line without reading it from RAM; the whole line gets written before anybody reads it */
 #define ALLOC(p) __asm__ __volatile__("movca.l r0,@%0" : : "r"(p) : "memory")
 #else
-ALWAYS uint32_t shld(uint32_t v, int n) { return n >= 0 ? v << (n & 31) : n <= -32 ? 0 : v >> -n; }
+ALWAYS uint32_t shld(uint32_t v, int n) { return n >= 0 ? v << (n & 31) : v >> -n; }
 ALWAYS uint32_t be16(const uint8_t *p) { return p[0] << 8 | p[1]; }
-#define PREF(p) ((void)0)
 #define ALLOC(p) ((void)0)
 #endif
 
@@ -291,47 +289,30 @@ static int inter_block(m1v_t *d, uint8_t *dst, int stride) {
     return 0;
 }
 
-/* ---- motion compensation ----
- * Columns of 4 pixels, top to bottom; unaligned words are put together with two shifts whose amounts depend only on the
- * alignment, so one loop serves all four (code size matters: 8 KB instruction cache). */
-ALWAYS uint32_t avg2(uint32_t a, uint32_t b) { return (a | b) - (((a ^ b) & 0xFEFEFEFEu) >> 1); }
-
-ALWAYS void mc_core(uint8_t *dst, int ds, const uint8_t *src, int ss, int w, int hx, int hy, int bi) {
-    int k = (uintptr_t)src & 3, h = w;
-    int r0 = -8 * k, l0 = k ? 32 - 8 * k : -32, r1 = -8 * k - 8, l1 = 24 - 8 * k;
-    src -= k;
-    for (int x = 0; x < w; x += 4) {
-        const uint8_t *s = src + x; uint8_t *o = dst + x;
-        uint32_t pp = 0, pl = 0, ph = 0;
-        for (int y = hy ? -1 : 0; y < h; y++) {
-            uint32_t a = *(const u32a *)s, b = *(const u32a *)(s + 4);
-            if (!x) PREF(s + 2 * ss);
-            s += ss;
-            uint32_t p = shld(a, r0) | shld(b, l0), v;
-            if (hx) {
-                uint32_t q = shld(a, r1) | shld(b, l1);
-                if (hy) {
-                    uint32_t lo = (p & 0x03030303u) + (q & 0x03030303u);
-                    uint32_t hi = (p >> 2 & 0x3F3F3F3Fu) + (q >> 2 & 0x3F3F3F3Fu);
-                    v = hi + ph + ((lo + pl + 0x02020202u) >> 2 & 0x0F0F0F0Fu);
-                    pl = lo; ph = hi;
-                } else v = avg2(p, q);
-            } else if (hy) { v = avg2(p, pp); pp = p; }
-            else v = p;
-            if (hy && y < 0) continue;
-            if (bi) v = avg2(v, *(u32a *)o);
-            *(u32a *)o = v;
-            o += ds;
-        }
+/* ---- motion compensation ---- (SH-4: m1v_sh4.S) */
+#if !defined __sh__ || defined M1V_PORTABLE
+static uint32_t avg2(uint32_t a, uint32_t b) { return (a | b) - (((a ^ b) & 0xFEFEFEFEu) >> 1); }
+static uint32_t get4(const uint8_t *s) { uint32_t v; memcpy(&v, s, 4); return v; }
+ALWAYS void mc_core(uint8_t *dst, int ds, const uint8_t *src, int ss, int rows2, int dstep, int sstep, int hx, int hy, int bi) {
+    for (int n = 0; n < 2; n++, dst += dstep, src += sstep) for (int y = 0; y < rows2 * 2; y++) for (int x = 0; x < 8; x += 4) {
+        const uint8_t *s = src + y * ss + x; u32a *o = (u32a *)(dst + y * ds + x);
+        uint32_t p = get4(s), v = p;
+        if (hx && hy) {
+            uint32_t q = get4(s + 1), r = get4(s + ss), t = get4(s + ss + 1);
+            v = (p >> 2 & 0x3F3F3F3Fu) + (q >> 2 & 0x3F3F3F3Fu) + (r >> 2 & 0x3F3F3F3Fu) + (t >> 2 & 0x3F3F3F3Fu)
+                + (((p & 0x03030303u) + (q & 0x03030303u) + (r & 0x03030303u) + (t & 0x03030303u) + 0x02020202u) >> 2 & 0x0F0F0F0Fu);
+        } else if (hx) v = avg2(p, get4(s + 1));
+        else if (hy) v = avg2(p, get4(s + ss));
+        *o = bi ? avg2(v, *o) : v;
     }
 }
-#define MC(name, w, hx, hy, bi) static NOINL void name(uint8_t *d, int ds, const uint8_t *s, int ss) { mc_core(d, ds, s, ss, w, hx, hy, bi); }
-#define MC4(w, bi, sfx) MC(mc##w##_00##sfx, w, 0, 0, bi) MC(mc##w##_10##sfx, w, 1, 0, bi) MC(mc##w##_01##sfx, w, 0, 1, bi) MC(mc##w##_11##sfx, w, 1, 1, bi)
-MC4(16, 0, p) MC4(8, 0, p) MC4(16, 1, a) MC4(8, 1, a)
-typedef void (*mcfn)(uint8_t *, int, const uint8_t *, int);
-static const mcfn mc_tab[2][2][4] = {               /* [bi][chroma][hx | hy << 1] */
-    {{mc16_00p, mc16_10p, mc16_01p, mc16_11p}, {mc8_00p, mc8_10p, mc8_01p, mc8_11p}},
-    {{mc16_00a, mc16_10a, mc16_01a, mc16_11a}, {mc8_00a, mc8_10a, mc8_01a, mc8_11a}} };
+#define MC(name, hx, hy, bi) void name(uint8_t *d, int ds, const uint8_t *s, int ss, int r, int e, int t) { mc_core(d, ds, s, ss, r, e, t, hx, hy, bi); }
+MC(m1v_mc_00p, 0, 0, 0) MC(m1v_mc_10p, 1, 0, 0) MC(m1v_mc_01p, 0, 1, 0) MC(m1v_mc_11p, 1, 1, 0)
+MC(m1v_mc_00a, 0, 0, 1) MC(m1v_mc_10a, 1, 0, 1) MC(m1v_mc_01a, 0, 1, 1) MC(m1v_mc_11a, 1, 1, 1)
+void m1v_copy16(uint8_t *d, int ds, const uint8_t *s, int ss) { for (int y = 0; y < 16; y++) memcpy(d + y * ds, s + y * ss, 16); }
+#endif
+static m1v_mcfn *const mc_tab[2][4] = {              /* [bi][hx | hy << 1] */
+    {m1v_mc_00p, m1v_mc_10p, m1v_mc_01p, m1v_mc_11p}, {m1v_mc_00a, m1v_mc_10a, m1v_mc_01a, m1v_mc_11a} };
 
 typedef struct { uint8_t *y, *cb, *cr; int ys, cs; } dest;
 
@@ -343,12 +324,13 @@ static void predict(m1v_t *d, const dest *o, int bwd, int bi) {
     if (UNLIKELY((unsigned)x > (unsigned)xmax)) mx = (x < 0 ? 0 : xmax) - d->mbx * 32;
     if (UNLIKELY((unsigned)y > (unsigned)ymax)) my = (y < 0 ? 0 : ymax) - d->mby * 32;
     uint8_t *const *r = d->ref[bwd];
-    mc_tab[bi][0][(mx & 1) | (my & 1) << 1](o->y, o->ys, r[0] + (d->mby * 16 + (my >> 1)) * d->ys + d->mbx * 16 + (mx >> 1), d->ys);
+    const uint8_t *s = r[0] + (d->mby * 16 + (my >> 1)) * d->ys + d->mbx * 16 + (mx >> 1);
+    int m = (mx & 1) | (my & 1) << 1;
+    if (!(m | bi | ((uintptr_t)s & 3))) m1v_copy16(o->y, o->ys, s, d->ys);
+    else mc_tab[bi][m](o->y, o->ys, s, d->ys, 8, 8, 8);
     mx /= 2; my /= 2;                                /* chroma vector: towards zero */
-    int off = (d->mby * 8 + (my >> 1)) * d->cs + d->mbx * 8 + (mx >> 1);
-    mcfn f = mc_tab[bi][1][(mx & 1) | (my & 1) << 1];
-    f(o->cb, o->cs, r[1] + off, d->cs);
-    f(o->cr, o->cs, r[2] + off, d->cs);
+    s = r[1] + (d->mby * 8 + (my >> 1)) * d->cs + d->mbx * 8 + (mx >> 1);
+    mc_tab[bi][(mx & 1) | (my & 1) << 1](o->cb, o->cs, s, d->cs, 4, o->cr - o->cb, r[2] - r[1]);
 }
 static void motion_comp(m1v_t *d, const dest *o, int motion) {
     if (motion & MB_FWD) predict(d, o, 0, 0);

@@ -1,6 +1,11 @@
 /* PROJECT.DCM: load and check everything once, so that the rest of the player can index the tables without fear. */
 #include "player.h"
 
+/* the converter looks for this text in player.bin to check that player and disc format fit together */
+#define STR_(x) #x
+#define STR(x) STR_(x)
+const char dvdc_format_mark[] __attribute__((used)) = "DVDCFMT " STR(DCF_VER_MAJOR) "." STR(DCF_VER_MINOR);
+
 manifest M;
 
 static uint32_t crc32z(const uint8_t *p, uint32_t n) {

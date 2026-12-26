@@ -49,7 +49,9 @@ def channels_text(n: int) -> str:
 def track_label(t) -> str:
     """Audio or subtitle track of a Project, in words."""
     s = lang_name(t.lang)
-    if t.name and t.name.lower() not in (s.lower(), t.lang.lower()):
+    if t.name and t.name.lower().startswith(s.lower()):
+        s = t.name                                  # the name already says the language
+    elif t.name and t.name.lower() != t.lang.lower():
         s += f" - {t.name}"
     if t.commentary and "comment" not in s.lower():
         s += " (commentary)"
@@ -152,8 +154,10 @@ def _sections(project, result) -> list[dict]:
         d = {"bwdif": "deinterlaced (bwdif)", "ivtc": "original film frames restored (inverse telecine)",
              "none": "no deinterlacing"}.get(pl.deinterlace, pl.deinterlace)
         rows.append(_row(pl.name or names.get(pl.id, pl.id), f"{how}; {d}", "converted"))
+        video = f"{pl.video_kbps} kbit/s" if pl.video_kbps else "still picture"
+        sound = f"audio {pl.audio_kbps} kbit/s at {pl.audio_rate} Hz" if pl.audio_kbps else "no sound"
         tech.append(_row(pl.name or names.get(pl.id, pl.id),
-                         f"MPEG-1 video {pl.video_kbps} kbit/s; audio {pl.audio_kbps} kbit/s at {pl.audio_rate} Hz; "
+                         f"MPEG-1 video {video}; {sound}; "
                          f"{size_text(pl.bytes)}; disc {', '.join(map(str, pl.discs)) or '?'}"))
     if not r.plans:
         rows.append(_row("Video", "The build reported no converted video."))
@@ -197,7 +201,7 @@ def _sections(project, result) -> list[dict]:
             rows.append(_row(f"{what}: {t.name}", "The build did not report this title.", "unsupported"))
     rebuilt = list(r.menus_reconstructed)
     for m in p.menus:
-        hit = [s for s in rebuilt if s == m.id or s == m.name or re.search(rf"\b{re.escape(m.id)}\b", s)]
+        hit = [s for s in rebuilt if s == m.id or s == m.name or (m.name and s.startswith(m.name + ":")) or re.search(rf"\b{re.escape(m.id)}\b", s)]
         label = f"Menu: {m.name or m.id}"
         if hit or m.id in plans:
             rebuilt = [s for s in rebuilt if s not in hit]

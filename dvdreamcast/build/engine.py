@@ -1,6 +1,6 @@
 """The build: runs all conversion steps, resumes interrupted work, writes the discs and checks the result."""
 from __future__ import annotations
-import base64, hashlib, json, logging, os, shutil, threading, time
+import base64, hashlib, json, logging, os, re, shutil, threading, time
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field
 from fractions import Fraction
@@ -275,11 +275,26 @@ class _Build:
         self.prog("s" + t.id, 1, f"{name}: structure read")
         return Job(t, n, tl, item, fl, method, ev, fixed, channels=[chs[i] for i in a])
 
+    @staticmethod
+    def named(what: str, f, *a, **k):
+        """Run a step; an error says which title or menu it concerns."""
+        try:
+            return f(*a, **k)
+        except BuildError:
+            raise
+        except MediaError as e:
+            raise BuildError(f"{what}: {e}") from e
+
     # ---- menus ----
     def menu(self, n: int, m):
         size, fps, k, _ = plan.menu_plan(self.p, m)
         name = m.name or m.id
-        key = [asdict(m), size, str(fps), k, self.b.deinterlace, encset.SCALE_COLOUR, self.p.project_id]
+        if not m.cells:                                   # a menu of buttons only (or an empty PGC): black background
+            none = (None, None, None)
+            self.mfacts[m.id] = manifest.MenuFacts(m.id, None, m.duration_ms, None, [none] * len(m.buttons)), \
+                f"{name}: no picture on the DVD, {len(m.buttons)} buttons"
+            return
+        key = [asdict(m), size, str(fps), k, self.b.deinterlace, encset.SCALE_COLOUR, encset.TAIL, self.p.project_id]
         f = self.cache.path(f"M{n:03d}", key, ".DCV")
         facts = f.with_suffix(".facts")
         note = self.cache.note(f)
@@ -291,7 +306,7 @@ class _Build:
                                                    [tuple(map(img, b)) for b in d["buttons"]]), say
         else:
             part = f.with_name(f.stem + ".part.DCV")
-            r = menu_conv.convert(self.iso, m, n, size, fps, k, self.cache.dir, part, self.p.project_id, self.b.deinterlace,
+            r = self.named(f"Menu \"{name}\"", menu_conv.convert,self.iso, m, n, size, fps, k, self.cache.dir, part, self.p.project_id, self.b.deinterlace,
                                   lambda x, _: self.prog("n" + m.id, x * 0.9, f"Menu \"{name}\""), self.cancel)
             facts.write_text(json.dumps([asdict(r[0]), r[1]], default=lambda b: base64.b64encode(b).decode()), encoding="utf-8")
             self.cache.done(part, f)
@@ -304,13 +319,13 @@ class _Build:
     # ---- titles ----
     def encode_video(self, j: Job, size, kbps: int, again: bool = False):
         t, it = j.title, j.item
-        key = [[asdict(c) for c in t.cells], size, str(it.fps), it.frames, kbps, j.filters, it.cuts, encset.SCALE_COLOUR,
-               list(map(str, video.codec_args(kbps, it.fps)))]
+        key = [[asdict(c) for c in t.cells], size, str(it.fps), it.frames, kbps, j.filters, it.cuts, encset.SCALE_COLOUR, encset.TAIL,
+               list(map(str, video.codec_args(kbps, it.fps, t.video.aspect) + video.BEST))]
         f = self.cache.path(t.id, key, ".m1v")
         if self.cache.note(f) is None:
             part = f.with_name(f.stem + ".part.m1v")
             tries = "adjusting the size, " if again else ""
-            spec = video.VideoSpec(*size, it.fps, it.frames, kbps, j.filters, it.cuts)
+            spec = video.VideoSpec(*size, it.fps, it.frames, kbps, t.video.aspect, j.filters, it.cuts)
             video.encode(self.iso, j.tl, spec, t.video.standard, part,
                          lambda x, n: self.prog("v" + t.id, x, f"{t.name}: converting the picture ({tries}pass {n} of 2)"), self.cancel)
             gops = dcv.index_m1v(part)
@@ -364,6 +379,8 @@ class _Build:
         j.tracks[k], j.channels[k] = outs, notes[0]["channels"]
         if not notes[0]["packs"]:
             j.silent.add(idx)
+        if k == len(j.channels) - 1:
+            self.prog("a" + t.id, 1, f"{t.name}: sound finished")
         if notes[0]["channels"] < (1 if tr.channels == 1 else 2):
             j.mono.add(idx)
 
@@ -393,7 +410,7 @@ class _Build:
         self.mfacts, self.mfiles, self.jobs = {}, {}, []
         for n, t in enumerate(self.titles):
             _check(self.cancel)
-            self.jobs.append(self.prepare_title(n + 1, t))
+            self.jobs.append(self.named(t.name or t.id, self.prepare_title, n + 1, t))
         parallel([lambda n=n, m=m: self.menu(n + 1, m) for n, m in enumerate(self.menus)], min(4, self.cores // 2), self.cancel)
         menu_bytes = sum(-(-f.stat().st_size // 2048) * 2048 for f in self.mfiles.values())
         dci = manifest.compile_menus([self.mfacts[m.id][0] for m in self.menus])[0]
@@ -408,7 +425,7 @@ class _Build:
         self.sizes = {j.title.id: s for j, s in zip(self.jobs, pl.sizes)}
         kbps = list(pl.kbps)
         workers = max(1, min(3, self.cores // 3))
-        parallel([lambda j=j, k=k: self.encode_video(j, self.sizes[j.title.id], k) for j, k in zip(self.jobs, kbps)], workers, self.cancel)
+        parallel([lambda j=j, k=k: self.named(j.title.name, self.encode_video, j, self.sizes[j.title.id], k) for j, k in zip(self.jobs, kbps)], workers, self.cancel)
         for attempt in range(4):
             lay = self.layout(pl)
             if lay and lay[0] <= pl.discs:
@@ -424,7 +441,7 @@ class _Build:
             f = min(0.98, 0.985 * want / max(real, 1))
             kbps = [max(80, int(k * f)) for k in kbps]
             log.info("too large by %.1f %%, again with %s kbit/s", (real / want - 1) * 100, kbps)
-            parallel([lambda j=j, k=k: self.encode_video(j, self.sizes[j.title.id], k, True) for j, k in zip(self.jobs, kbps)], workers, self.cancel)
+            parallel([lambda j=j, k=k: self.named(j.title.name, self.encode_video, j, self.sizes[j.title.id], k, True) for j, k in zip(self.jobs, kbps)], workers, self.cancel)
         discs, inside = lay
         if inside:
             res.modified.append("A chapter is longer than a disc, so a title had to be cut inside a chapter.")
@@ -432,7 +449,7 @@ class _Build:
         for j in self.jobs:
             j.tracks = [None] * len(j.channels)
         # one after the other per title keeps its progress readable; titles in parallel
-        parallel([lambda j=j: [self.encode_audio(j, k, pl.rate) for k in range(len(j.channels))] for j in self.jobs], workers + 1, self.cancel)
+        parallel([lambda j=j: [self.named(j.title.name, self.encode_audio, j, k, pl.rate) for k in range(len(j.channels))] for j in self.jobs], workers + 1, self.cancel)
 
         self.streams = self.work / "streams"
         shutil.rmtree(self.streams, ignore_errors=True)
@@ -496,6 +513,8 @@ class _Build:
                                        round(sum(j.channels) * pl.rate * 512 * 8 / 1017 / 1000), j.method, t.video.aspect == "16:9",
                                        self.ms(j, it.frames), j.bytes, sorted({d for *_, d in j.parts})))
         for m in self.menus:
+            if m.id not in self.mfiles:
+                continue
             with dcv.Reader(self.mfiles[m.id]) as r:
                 res.plans.append(MediaPlan(m.id, m.name or m.id, r.width, r.height, r.fps_num, r.fps_den, plan.menu_plan(p, m)[2], r.audio_rate,
                                            round(sum(r.audio_channels) * r.audio_rate * 512 * 8 / 1017 / 1000), "none", bool(r.aspect),
@@ -542,7 +561,7 @@ class _Build:
         for d in range(1, discs + 1):
             _check(self.cancel)
             files = [player, ("PROJECT.DCM", self.dcm[d]), ("MENUS.DCI", self.dci or b"\0" * 32)]
-            files += [(f"M{n + 1:03d}.DCV", self.mfiles[m.id]) for n, m in enumerate(self.menus)] + self.files[d]
+            files += [(f"M{n + 1:03d}.DCV", self.mfiles[m.id]) for n, m in enumerate(self.menus) if m.id in self.mfiles] + self.files[d]
             res.checks += [Check(f"Disc {d}: {c.name}" if discs > 1 else c.name, c.ok, c.detail, c.level)
                            for c in manifest.verify(self.dcm[d], self.dci, [n for n, _ in files])]
             size = sum(-(-(len(s) if isinstance(s, bytes) else os.path.getsize(s)) // 2048) * 2048 for _, s in files)
@@ -587,7 +606,7 @@ class _Build:
                 got, msg = video.decode_check(dcv.extract_video(f), self.cancel)
                 with dcv.Reader(f) as r:
                     checks.append(Check(f"{f.name}: decodable", got == r.frame_count and not msg, msg[:300] or f"{got} pictures decoded without error"))
-        for m in self.menus:
+        for m in (m for m in self.menus if m.id in self.mfiles):
             step(m.name or m.id)
             checks += dcv.verify(self.mfiles[m.id], self.cancel)
             got, msg = video.decode_check(dcv.extract_video(self.mfiles[m.id]), self.cancel)
@@ -601,5 +620,11 @@ class _Build:
 
 
 def player_check(path: Path) -> Check:
-    """The player program must understand this version of the disc format."""
-    return Check("Player program", path.stat().st_size > 50_000, f"{path.stat().st_size // 1024} KB")
+    """The player program must understand this version of the disc format (it carries the text "DVDCFMT major.minor")."""
+    d = path.read_bytes()
+    m = re.search(rb"DVDCFMT (\d+)\.(\d+)", d)
+    if not m:
+        return Check("Player program", False, "the player does not state which disc format it reads", "warning")
+    v = int(m[1]), int(m[2])
+    return Check("Player program", v[0] == dcv.VER[0] and v[1] >= dcv.VER[1],
+                 f"{len(d) // 1024} KB, reads format {v[0]}.{v[1]}, disc has {dcv.VER[0]}.{dcv.VER[1]}")

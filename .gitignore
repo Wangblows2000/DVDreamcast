@@ -9,3 +9,4 @@ out/
 *.cdi
 .pytest_cache/
 dist/
+player/build/

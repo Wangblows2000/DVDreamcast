@@ -135,7 +135,7 @@ def test_picture_and_sound_stay_in_step(synth):
     tl = source.scan(d / "x.iso", cells)
     assert tl.length == 11 * 90000 and tl.cell_start == [0, 5 * 90000]
     n = 275
-    video.encode(d / "x.iso", tl, video.VideoSpec(320, 240, Fraction(25), n, 800, [], [125]), "PAL", d / "v.m1v")
+    video.encode(d / "x.iso", tl, video.VideoSpec(320, 240, Fraction(25), n, 800, "4:3", [], [125]), "PAL", d / "v.m1v")
     raw = d / "v.raw"
     tools.run(["-f", "mpegvideo", "-i", d / "v.m1v", "-vf", "scale=1:1:flags=area,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", raw])
     y = np.frombuffer(raw.read_bytes(), np.uint8)
@@ -198,7 +198,7 @@ def test_hard_telecine_is_undone(tmp_path):
     assert fps == Fraction(24000, 1001) and name == "ivtc" and why and fl
     n = round(tl.seconds * fps)
     assert n == 96
-    video.encode(tmp_path / "x.iso", tl, video.VideoSpec(352, 240, fps, n, 3000, fl), "NTSC", tmp_path / "v.m1v")
+    video.encode(tmp_path / "x.iso", tl, video.VideoSpec(352, 240, fps, n, 3000, "4:3", fl), "NTSC", tmp_path / "v.m1v")
     raw = lambda src, out, *vf: (tools.run([*src, "-vf", ",".join(vf), "-frames:v", n, "-fps_mode", "passthrough", "-f", "rawvideo", out]),
                                  np.frombuffer(out.read_bytes(), np.uint8).reshape(n, -1).astype(float))[1]
     a = raw(["-f", "mpegvideo", "-i", tmp_path / "v.m1v"], tmp_path / "a", "scale=88:60:flags=area", "format=gray")
@@ -219,9 +219,20 @@ def test_field_choice():
     assert video.field_filters("progressive", False, n, f, "on")[2] == "bwdif"
 
 
+def test_colours_are_full_range(tmp_path):
+    """Black must be 0 and white 255 in the stream: the console does not expand limited range."""
+    v = dvdsynth.vob(tmp_path / "t.vob", ["-f", "lavfi", "-i", "color=black:s=720x576:r=25,drawbox=w=360:t=fill:color=white", "-t", 1,
+                     "-c:v", "mpeg2video", "-q:v", 2], 90000)
+    tl = source.scan(tmp_path / "x.iso", dvdsynth.iso(tmp_path / "x.iso", [v], [1000]))
+    video.encode(tmp_path / "x.iso", tl, video.VideoSpec(320, 240, Fraction(25), 25, 800, "4:3", []), "PAL", tmp_path / "v.m1v")
+    tools.run(["-f", "mpegvideo", "-i", tmp_path / "v.m1v", "-frames:v", 1, "-f", "rawvideo", tmp_path / "raw"])
+    y = np.frombuffer((tmp_path / "raw").read_bytes(), np.uint8)[:320 * 240].reshape(240, 320)
+    assert y[:, :140].min() >= 252 and y[:, 180:].max() <= 3
+
+
 def test_gop_is_half_a_second():
     for fps in (Fraction(25), Fraction(24000, 1001), Fraction(30000, 1001)):
-        assert 0.4 < encset.gop(fps) / fps < 0.6 and encset.gop(fps) % 3 == 1
+        assert 0.4 < encset.gop(fps, 2) / fps < 0.6 and encset.gop(fps, 2) % 3 == 1
 
 
 @pytest.mark.parametrize("a,b", [(2, 6), (1, 2), (6, 2), (1, 6)])

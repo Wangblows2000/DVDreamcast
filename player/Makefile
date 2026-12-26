@@ -7,6 +7,7 @@ B ?= build
 SRC = $(filter-out $(OMIT),$(wildcard src/*.c src/*.S)) assets/assets.c
 OBJ = $(patsubst %,$(B)/%.o,$(basename $(notdir $(SRC))))
 CFLAGS = -Wall -Wextra -Wno-sign-compare -O2 -std=gnu17 -Iinclude $(DEF)
+WRAP = -Wl,--wrap=yuv_begin,--wrap=yuv_mbs,--wrap=yuv_row_end,--wrap=yuv_end
 VPATH = src assets
 .PHONY: all install test assets clean
 all: $(B)/player.elf $(B)/player.bin
@@ -17,7 +18,7 @@ $(B)/%.o: %.S $(wildcard src/*.h include/*.h)
 	@mkdir -p $(B)
 	kos-cc $(CFLAGS) -c $< -o $@
 $(B)/player.elf: $(OBJ)
-	kos-cc -o $@ $^
+	kos-cc $(WRAP) -o $@ $^
 $(B)/player.bin: $(B)/player.elf
 	kos-objcopy -R .stack -O binary $< $@
 install: all

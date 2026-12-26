@@ -365,7 +365,7 @@ static void flush(void) {                                  /* stop reader and de
     rmode = R_IDLE; cond_broadcast(&cv);
     while (rbusy || dbusy) cond_wait(&cv, &mx);
     qh = qt = 0; ring_wr = 0; eos = ready = rfull = scan_job = pub_run = false; rerr = 0; dreset = true; scan_req = -1; src.nloaded = 0; scan_last = -1;
-    for (int i = 0; i < NSLOT; i++) if (sl[i].st != S_SHOWN && sl[i].st != S_COOL) sl[i].st = S_FREE;
+    for (int i = 0; i < NSLOT; i++) { if (sl[i].st != S_SHOWN && sl[i].st != S_COOL) sl[i].st = S_FREE; sl[i].t = -1e15; sl[i].len = 0; }
     mutex_unlock(&mx);
 }
 static void start_at(int ms, bool paused) {
@@ -549,7 +549,9 @@ void eng_frame(void) {
         bool pic = false, alldec = eos; int n = 0; int64_t have = qh != qt ? q[(qh - 1) % NQ].t1 : start_t;
         for (int i = 0; i < NSLOT; i++) {
             if (sl[i].st == S_READY) n++;
-            if ((sl[i].st == S_READY || sl[i].st == S_SHOWN) && sl[i].t <= start_t && sl[i].t + sl[i].len > start_t) pic = true;
+            /* the picture on screen may be ahead of the sound by the presentation lead (E_RUN shows 1.5 fields early) */
+            double lead = sl[i].st == S_SHOWN ? field * 2 : 0;
+            if ((sl[i].st == S_READY || sl[i].st == S_SHOWN) && sl[i].t <= start_t + lead && sl[i].t + sl[i].len > start_t) pic = true;
         }
         for (unsigned i = qt; i != qh; i++) if (!q[i % NQ].decoded) alldec = false;
         bool full = rfull && qh - qt > 1; mutex_unlock(&mx);

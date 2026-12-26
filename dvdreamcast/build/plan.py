@@ -123,11 +123,11 @@ def scaled_size(size, f: float) -> tuple[int, int]:
 
 def title_size(project: Project, t: Title) -> tuple[int, int]:
     """Largest sensible picture size: what the player decodes, not more than the source has, or the user's wish."""
-    b, (w, h) = project.build, encset.SIZE[t.video.aspect if t.video.aspect in encset.SIZE else "4:3"]
-    W, H = encset.MAX_SIZE
+    b, fps = project.build, output_fps(project, t.video)[0]
+    w, h, *_ = encset.best(fps, t.video.aspect, b.profile)
     if b.video_width or b.video_height:
         w, h = b.video_width or w, b.video_height or h
-        return min(max(int(w) // 16 * 16, 96), W), min(max(int(h) // 16 * 16, 96), H)
+        return encset.fit_size(w, h, fps, t.video.aspect)
     return min(w, max(t.video.width // 16 * 16, 96)), min(h, max(t.video.height // 16 * 16, 96))
 
 
@@ -142,9 +142,10 @@ def solve(project: Project, items: list[Item], overhead: int, margin: float = MA
         f, rate, _ = ladder_all[step]
         rate = b.audio_rate or rate
         sizes = [it.max_size if b.video_width or b.video_height else scaled_size(it.max_size, f) for it in items]
+        prof = "quality" if b.video_kbps else b.profile
         px = [s[0] * s[1] * float(it.fps) / 1000 for s, it in zip(sizes, items)]
         fixed = [it.fixed_bytes(rate) for it in items]
-        top = [encset.max_kbps(s, it.fps, sum(it.channels) * rate * 512 * 8 / 1017 / 1000) for s, it in zip(sizes, items)]
+        top = [encset.max_kbps(s, it.fps, it.title.video.aspect, prof, sum(it.channels) * rate * 512 * 8 / 1017 / 1000) for s, it in zip(sizes, items)]
 
         def at(q):
             k = [int(min(max(b.video_kbps, 100), t) if b.video_kbps else min(max(q * p, 100), t)) for p, t in zip(px, top)]
@@ -232,9 +233,9 @@ def menu_plan(project: Project, m) -> tuple[tuple[int, int], Fraction, int, int]
         audio = (1 if m.audio[0].channels == 1 else 2) * 512 * 44100 / 1017
     if m.still:
         return (640, 480), encset.STILL_FPS, 0, int((300_000 if audio else 160_000) + s * (audio + 9000 * bool(audio)))
-    size = encset.SIZE[m.video.aspect if m.video.aspect in encset.SIZE else "4:3"]
     fps = output_fps(project, m.video)[0]
-    top = encset.max_kbps(size, fps, audio * 8 / 1000)
+    size = encset.best(fps, m.video.aspect, project.build.profile)[:2]
+    top = encset.max_kbps(size, fps, m.video.aspect, project.build.profile, audio * 8 / 1000)
     # moving menus of all kinds together get at most an eighth of the disc: they are repeated on every disc
     moving = sum(x.duration_ms for x in used_menus(project) if not x.still) / 1000
     share = capacity(project.build.output, project.build.cdr_minutes) / 8 * 8 / 1000 / max(moving, 1) - audio * 8 / 1000
@@ -272,13 +273,16 @@ def sentences(project: Project, items: list[Item], p: Plan) -> list[str]:
         out.append(f"Sound sampled at {p.rate / 1000:g} kHz " + ("as chosen by you." if b.audio_rate else
                    "instead of 44.1 kHz to leave more room for the picture."))
     low = [(it, k) for it, k, s in zip(items, p.kbps, p.sizes)
-           if k < 0.97 * encset.max_kbps(s, it.fps, sum(it.channels) * p.rate * 4.03 / 1000)]
+           if k < 0.97 * encset.max_kbps(s, it.fps, it.title.video.aspect, b.profile, sum(it.channels) * p.rate * 4.03 / 1000)]
     if low and not b.video_kbps:
         names = "all titles" if len(low) == len(items) else ", ".join(f"\"{it.title.name}\"" for it, _ in low)
         lo, hi = min(k for _, k in low), max(k for _, k in low)
         out.append(f"Picture bitrate of {names} lowered to {lo if lo == hi else f'{lo} to {hi}'} kbit/s so that everything fits.")
     if b.video_kbps and max(p.kbps) < b.video_kbps:
         out.append(f"The chosen picture bitrate of {b.video_kbps} kbit/s is more than the console can play; {max(p.kbps)} kbit/s is used.")
+    wish = [items[0].max_size[0] if b.video_width else 0, items[0].max_size[1] if b.video_height else 0]
+    if (b.video_width or 0) // 16 * 16 > wish[0] or (b.video_height or 0) // 16 * 16 > wish[1]:
+        out.append(f"The chosen picture size is more than the console can play; {items[0].max_size[0]}x{items[0].max_size[1]} is used.")
     for it in items:
         t = it.title
         a, _ = kept(project, t)

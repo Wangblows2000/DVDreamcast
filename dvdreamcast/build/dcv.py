@@ -92,11 +92,11 @@ def plan_chunks(gops: list[Gop], fps: float, cuts=()) -> list[list[Gop]]:
                 cur.append(g)
                 continue
         out.append([g])
-    # a very short last chunk joins its neighbour when the limits allow it
-    if len(out) > 1:
-        a, b = (sum(len(x.pics) for x in c) for c in out[-2:])
-        if b < MIN_S * fps and a + b <= min(MAX_FRAMES, MAX_S * fps) and out[-1][0].first_frame not in cuts:
-            out[-2:] = [out[-2] + out[-1]]
+    # a very short chunk (before a chapter, at the end) joins the one before when the limits allow it
+    for i in range(len(out) - 1, 0, -1):
+        a, b = (sum(len(x.pics) for x in c) for c in out[i - 1:i + 1])
+        if b < MIN_S * fps and a + b <= min(MAX_FRAMES, MAX_S * fps) and out[i][0].first_frame not in cuts:
+            out[i - 1:i + 1] = [out[i - 1] + out[i]]
     return out
 
 

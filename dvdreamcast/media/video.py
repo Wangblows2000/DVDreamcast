@@ -4,9 +4,10 @@ import re
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
-from . import MediaError, encset as limits, source, tools
+from . import encset, source, tools
 
 FILM = Fraction(24000, 1001)
+BEST = ["-mbd", "rd", "-trellis", 2, "-cmp", "satd", "-subcmp", "satd"]        # second pass only: same result, 40 % less time
 
 
 @dataclass
@@ -16,6 +17,7 @@ class VideoSpec:
     fps: Fraction
     frames: int
     kbps: int
+    aspect: str
     filters: list[str]                                  # deinterlacing / inverse telecine, before the frame rate
     keyframes: list[int] = field(default_factory=list)
 
@@ -44,16 +46,18 @@ def filter_chain(spec: VideoSpec, std: str) -> str:
     return ",".join([f"setpts=PTS-{source.BASE / 90000:.0f}/TB", *spec.filters,
                      # constant rate from exactly 0: only real gaps in the source are filled; up to 1 s of missing end is held
                      f"fps={fps}:start_time=0:round=near",
-                     f"scale={spec.width}:{spec.height}:flags=lanczos+accurate_rnd+full_chroma_int:{limits.SCALE_COLOUR}",
-                     "setsar=1", "format=yuv420p", "tpad=stop_mode=clone:stop_duration=1"])
+                     f"scale={spec.width}:{spec.height}:flags=lanczos+accurate_rnd+full_chroma_int:{encset.SCALE_COLOUR}",
+                     encset.TAIL, "tpad=stop_mode=clone:stop_duration=1"])
 
 
-def codec_args(kbps: int, fps: Fraction, keyframes=()) -> list:
-    a = ["-c:v", "mpeg1video", "-g", limits.gop(fps), "-bf", limits.B_FRAMES, "-flags", "+cgop", "-sc_threshold", 1000000000,
-         "-b:v", f"{kbps}k", "-maxrate", f"{limits.peak_kbps(kbps)}k", "-bufsize", f"{limits.vbv_kbit(kbps)}k",
-         "-qmin", 2, "-mbd", "rd", "-trellis", 2, "-cmp", "satd", "-subcmp", "satd", *limits.ENCODER_ARGS]
+def codec_args(kbps: int, fps: Fraction, aspect: str, keyframes=()) -> list:
+    bf = encset.best(fps, aspect, "quality")[4]
+    peak, vbv = encset.rate_control(kbps, fps, aspect)
+    a = ["-c:v", "mpeg1video", "-g", encset.gop(fps, bf), "-bf", bf, "-flags", "+cgop", "-sc_threshold", 1000000000,
+         "-b:v", f"{kbps}k", "-maxrate", f"{peak}k", "-bufsize", f"{vbv}k",
+         "-qmin", 2]
     kf = [k for k in keyframes if k > 0]
-    if kf:                                              # nested, ffmpeg's expression parser dislikes very long sums
+    if kf:
         a += ["-force_key_frames", "expr:" + "+".join(f"eq(n,{k})" for k in kf)]
     return a
 
@@ -66,7 +70,7 @@ def encode(iso, tl: source.Timeline, spec: VideoSpec, std: str, out: Path, progr
         rep = (lambda f, n=n: progress((f / spec.frames + (n - start_pass)) / (3 - start_pass), n)) if progress else None
         target = ["-f", "null", "-"] if n == 1 else ["-f", "mpeg1video", out]
         tools.run(["-copyts", "-f", "mpeg", "-i", "pipe:0", "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf,
-                   "-frames:v", spec.frames, *codec_args(spec.kbps, spec.fps, spec.keyframes), "-pass", n, "-passlogfile", log,
+                   "-frames:v", spec.frames, *codec_args(spec.kbps, spec.fps, spec.aspect, spec.keyframes), *(BEST if n == 2 else []), "-pass", n, "-passlogfile", log,
                    *target], feed=source.packs(iso, tl, source.VIDEO), progress=rep, cancel=cancel, frames=True)
 
 

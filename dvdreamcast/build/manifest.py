@@ -101,7 +101,7 @@ def plan_navigation(project: Project, titles: list[str], menus: list[str], kept_
             if alive[i]:
                 return i
             seen.add(i)
-            i = nodes[i].next
+            i = project.nav.nodes[i].next
         return None
 
     root = follow(project.nav.root)

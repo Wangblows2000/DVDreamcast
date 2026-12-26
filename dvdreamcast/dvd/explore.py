@@ -12,6 +12,7 @@ from .errors import DvdCancelled
 log = logging.getLogger("dvdreamcast")
 STATE_CAP, LOC_CAP = 4000, 200                    # all states, states per menu (64 once half of all are used)
 ROOT = -2                                          # "go to the root menu", resolved at the end
+KEY = ("key",)                                     # Regs.rsm: the viewer interrupted a title; the player knows where
 NO_RESUME = "nothing to resume"
 MENU_NAMES = {2: "Title menu", 3: "Root menu", 4: "Subtitle menu", 5: "Audio menu", 6: "Angle menu", 7: "Chapter menu"}
 
@@ -74,6 +75,7 @@ class Explorer:
         self.live, self.has_rsm, self.has_timer = self._liveness()
         self.titles: list[TitlePlan] = []
         self.where: dict = {}                      # (vts, pgcn) -> [(plan, item index of the PGC's first cell)]
+        self.live_in = {} if self.has_timer else self._live_in()
         self._make_titles()
 
     def note(self, s):
@@ -83,7 +85,7 @@ class Explorer:
     # ---- which registers matter ----
     def _liveness(self):
         cmds, d = [], self.d
-        locs = [(VMGM, 0, i + 1) for i in range(len(d.pgcs(VMGM, 0)))]
+        self.locs = locs = [(VMGM, 0, i + 1) for i in range(len(d.pgcs(VMGM, 0)))]
         for n in d.vts:
             locs += [(dom, n, i + 1) for dom in (VTSM, VTST) for i in range(len(d.pgcs(dom, n)))]
         pgcs = [d.vmg.first_play] + [d.pgc(x) for x in locs]
@@ -113,9 +115,107 @@ class Explorer:
         if self.cancel is not None and self.cancel.is_set():
             raise DvdCancelled("The analysis was cancelled.")
 
-    def key(self, r: vm.Regs):
+    def _live_in(self):
+        """(phase "pgc" | "cell" | "post", loc) -> bit mask of the GPRMs that may be read from there on before they are
+        overwritten. Registers full of leftovers would otherwise multiply the states."""
+        d, live, any_title = self.d, {}, ("cell", None)
+        flow = {}
+
+        def compiled(cmds, loc, c=0):
+            out = []
+            for x in cmds:
+                if (x, loc) not in flow:
+                    f = vm.compile_flow(x)
+                    link, to = f[5], None
+                    if link:
+                        if link[0] in ("RSM", "LinkPTTN"):
+                            to = [any_title]
+                        else:
+                            act = self.resolve(loc, c, link, vm.Regs())
+                            if act[0] in ("pgc", "post") and d.pgc(act[1]):
+                                to = [act[:2]]
+                            elif act[0] == "cell":   # forward links may run past the last cell
+                                to = [("cell", loc)] + ([("post", loc)] if link[0] in (
+                                    "LinkNextCell", "LinkNextPG", "LinkPGN", "LinkCN") else [])
+                            elif act[0] == "stay":
+                                to = None
+                            else:
+                                to = []            # stop, dead end, First Play (nothing is live there: it is restarted)
+                                if act[0] == "fp":
+                                    to = [("pgc", ("FP", 0, 0))]
+                    flow[x, loc] = (*f[:5], to, f[6])
+                out.append(flow[x, loc])
+            return out
+
+        def back(cmds, after):
+            """Live registers before the list, given those after it."""
+            at = [0] * len(cmds) + [after]
+            while True:
+                changed = False
+                for i in range(len(cmds) - 1, -1, -1):
+                    cond, reads, moves, kill, line, to, end = cmds[i]
+                    leaves = to is not None or line or end
+                    m = at[i + 1] if cond or not leaves else 0
+                    if line and 1 <= line <= len(cmds):
+                        m |= at[line - 1]
+                    elif line or end:
+                        m |= after
+                    for t in to or ():
+                        m |= live.get(t, 0)
+                    n = m & ~(1 << kill) if kill is not None else m
+                    for src, dst in moves:
+                        if m >> dst & 1:
+                            n |= src
+                    n |= reads
+                    if n | at[i] != at[i]:
+                        at[i] |= n
+                        changed = True
+                if not changed:
+                    return at[0]
+        prog = []
+        for loc in [("FP", 0, 0)] + self.locs:
+            p = d.vmg.first_play if loc[0] == "FP" else d.pgc(loc)
+            if p:
+                n = max(len(p.cells) - 1, 0)
+                single = [compiled([b.cmd], loc) for i in range(len(p.cells)) if (h := d.cell(loc, i).hli) for b in h.buttons]
+                single += [compiled([x], loc) for x in p.cell_cmds]
+                prog.append((loc, p, compiled(p.pre, loc), single, compiled(p.post, loc, n)))
+        keys = {}
+        for vts in d.vts:
+            g = d.menu_pgcn(VTSM, vts, 3)
+            keys[vts] = [("pgc", (VTSM, vts, g))] if g else []
+        title_menu = ("pgc", (VMGM, 0, d.menu_pgcn(VMGM, 0, 2)))
+        while True:
+            changed = False
+
+            def put(k, m):
+                nonlocal changed
+                if m | live.get(k, 0) != live.get(k, 0):
+                    live[k] = live.get(k, 0) | m
+                    changed = True
+            for loc, p, pre, single, post in reversed(prog):
+                put(("post", loc), back(post, live.get(("pgc", (*loc[:2], p.next)), 0) if p.next else 0))
+                here = live.get(("cell", loc), 0)
+                # a chain that ends in an endless still picture reaches its post commands only by a link
+                hold = p.cells and (p.cells[-1].still == 255 or p.cells[-1].still_vobu or p.still == 255) and not (
+                    p.cells[-1].cmd or (h := d.cell(loc, len(p.cells) - 1).hli) and h.force_action)
+                m = 0 if hold and loc[0] != VTST else live.get(("post", loc), 0)
+                for x in single:
+                    m |= back(x, here)
+                if loc[0] != VMGM and loc[0] != "FP":  # the Menu key
+                    for k in keys[loc[1]] + [title_menu]:
+                        m |= live.get(k, 0)
+                put(("cell", loc), m)
+                if loc[0] == VTST:
+                    put(any_title, m)
+                put(("pgc", loc), back(pre, live.get(("cell", loc), 0)))
+            if not changed:
+                return live
+
+    def key(self, r: vm.Regs, at=None):
         live = self.live
-        return (tuple(r.g[i] for i in range(16) if i in live), r.counters if r.counters else 0,
+        mask = self.live_in.get(at, 0) if at and not self.has_timer else 0xFFFF
+        return (tuple(r.g[i] for i in range(16) if i in live and mask >> i & 1), r.counters & mask,
                 tuple(r.s[i] for i in (1, 2, 3, 4, 5, 6, 7, 13) if i | 0x80 in live), r.s[8],
                 (r.s[9], r.s[10]) if self.has_timer and r.s[9] else 0, r.rsm if self.has_rsm else None)
 
@@ -194,7 +294,7 @@ class Explorer:
 
     # ---- moving through the disc until something is presented ----
     def advance(self, act, r: vm.Regs):
-        """Follows commands from act. Returns ("cell", loc, cell) | ("stop",) | ("resume", loc) | ("dead", why)."""
+        """Follows commands from act. Returns ("cell", loc, cell) | ("stop",) | ("resume",) | ("dead", why)."""
         d, seen, r.steps = self.d, 0, 0
         try:
             while True:
@@ -242,7 +342,7 @@ class Explorer:
                     if act[0] == "stay":
                         act = ("stop",)
                 else:
-                    return act
+                    return act if act[0] != "stay" else ("dead", "First Play does nothing")
         except vm.VmLoop:
             self.note("Some commands of the disc never come to an end (often a copy protection trick); the root menu is shown there.")
             return "dead", "endless command loop"
@@ -298,15 +398,17 @@ class Explorer:
         if op == "RSM":
             if not r.rsm:
                 return "dead", NO_RESUME
-            kind, rloc, rc, regs = r.rsm
-            r.s[4:9], r.rsm = list(regs), None
-            return ("resume", rloc) if kind == "key" else ("cell", rloc, rc)
+            if r.rsm == KEY:
+                return ("resume",)
+            rloc, rc, regs = r.rsm
+            r.s[4:8], r.rsm = list(regs), None
+            return "cell", rloc, rc
         if op == "JumpFP":
             return ("fp",)
         if op.startswith("Call"):
             cell = a[-1]
             if dom == VTST:
-                r.rsm = ("call", loc, cell - 1 if cell else c, tuple(r.s[4:9]))
+                r.rsm = (loc, cell - 1 if cell else c, tuple(r.s[4:8]))
             op, a = "Jump" + op[4:], a[:-1]
             if op == "JumpVTSM":
                 a = (vts, r.s[5], a[0])
@@ -358,8 +460,7 @@ class Explorer:
         if kind == "stop":
             return self._get(("stop", sets), lambda: Raw("stop"), sets)
         if kind == "resume":
-            loc = arr[1]
-            return self._get(("resume", loc, sets, self.key(r)), lambda: Raw("resume"), sets, (("pgc", loc), r))
+            return self._get(("resume", sets), lambda: Raw("resume", next=ROOT), sets)
         _, loc, c = arr
         menu = self.d.is_menu(loc)
         if menu:
@@ -376,7 +477,10 @@ class Explorer:
                 return self.node(self.advance(self._after_cell(loc, c, r), r), r)
             plan, i = pl
             r.s[6], r.s[7] = loc[2], sum(1 for x in plan.chapters if x <= i) or 1
-        k, place = self.key(r), (loc, c, sets)
+        if menu and r.rsm and r.rsm != KEY and len(self.at.get((loc, c, sets), ())) >= 40:
+            r.rsm = KEY                            # not a state per title just for this
+            self.note("After a title has ended by itself, 'resume' buttons of the menus lead to the root menu.")
+        k, place = self.key(r, ("cell", loc)), (loc, c, sets)
         full = (place, k)
         if full not in self.index:
             near = self.at.setdefault(place, [])
@@ -459,8 +563,6 @@ class Explorer:
                 self._menu(n, act[1], act[2], r)
             elif n.type == "play":
                 self._play(n, act[1], act[2], r)
-            elif n.type == "resume":
-                n.next = self.go(act, r)
 
     @staticmethod
     def _sig(h):
@@ -475,7 +577,7 @@ class Explorer:
         while True:
             info, pc = d.cell(loc, c), p.cells[c]
             cells.append(c)
-            first_key[c] = self.key(r)
+            first_key[c] = self.key(r, ("cell", loc))
             if info.hli:
                 bcell = c
             ms += info.ms
@@ -507,7 +609,7 @@ class Explorer:
             r.set_a = r.set_s = None
             arr = self.advance(act, r)
             if arr[0] == "cell" and arr[1] == loc and arr[2] in cells and r.set_a is None and r.set_s is None and not still:
-                k, f = self.key(r), first_key[arr[2]]
+                k, f = self.key(r, ("cell", loc)), first_key[arr[2]]
                 if k[:3] + k[4:] == f[:3] + f[4:]:       # same state again (the highlight may have moved)
                     loop = cells.index(arr[2])
             if loop is None:
@@ -536,10 +638,10 @@ class Explorer:
                 if arr[0] == "dead":
                     r = r0.copy()
                     r.s[8] = (i + 1) << 10
-                    arr = stay
                     if arr[1] != NO_RESUME:        # "resume" without a film to go back to does nothing on any player
                         self.note(f"Button {i + 1} of a menu (title set {loc[1]}, program chain {loc[2]}) leads "
                                   "nowhere on the original disc; it does nothing.")
+                    arr = stay
                 n.targets.append(self.node(arr, r))
         if loc[0] == VTSM:                         # Menu key inside a sub menu: the title set's root menu
             g = d.menu_pgcn(VTSM, loc[1], 3)
@@ -555,7 +657,7 @@ class Explorer:
             self.note(f"A menu enters {self.tname(plan)} between two chapters; the player starts at the chapter before.")
         # Menu key while playing
         m = r.copy()
-        m.rsm = ("key", (VTST, plan.vts, plan.items[0][0]), 0, tuple(m.s[4:9]))
+        m.rsm = KEY
         g = d.menu_pgcn(VTSM, loc[1], 3)
         for act in ([("pgc", (VTSM, loc[1], g))] if g else []) + [("pgc", (VMGM, 0, d.menu_pgcn(VMGM, 0, 2)))]:
             q = m.copy()
