@@ -239,6 +239,8 @@ class Explorer:
                 continue
             seen.add((t.vts, t.vts_ttn))
             plan = TitlePlan(t.number, t.vts, t.vts_ttn, t.angles)
+            if any(d.pgc((VTST, t.vts, g)).pg_mode for g in chain):
+                self.note(f"Title {t.number} plays its chapters in random order; the converted disc plays them in sequence.")
             for i, g in enumerate(chain):
                 if i and not self._follows(t.vts, t.vts_ttn, chain[i - 1], g):
                     self.note(f"The parts of title {t.number} are not played in a fixed order; they are separate titles here.")
@@ -401,14 +403,17 @@ class Explorer:
             if r.rsm == KEY:
                 return ("resume",)
             rloc, rc, regs = r.rsm
-            r.s[4:8], r.rsm = list(regs), None
+            r.s[4:4 + len(regs)], r.rsm = regs, None
+            if a[0]:
+                r.s[8] = a[0] << 10
             return "cell", rloc, rc
         if op == "JumpFP":
             return ("fp",)
         if op.startswith("Call"):
             cell = a[-1]
             if dom == VTST:
-                r.rsm = (loc, cell - 1 if cell else c, tuple(r.s[4:8]))
+                # the button only counts where the title shows buttons; elsewhere it would multiply the states
+                r.rsm = (loc, cell - 1 if cell else c, tuple(r.s[4:9 if d.is_menu(loc) else 8]))
             op, a = "Jump" + op[4:], a[:-1]
             if op == "JumpVTSM":
                 a = (vts, r.s[5], a[0])
@@ -516,9 +521,15 @@ class Explorer:
         """Follow act from registers r (consumed) to a node."""
         return self.node(self.advance(act, r), r)
 
+    def _region(self) -> int:
+        """The region of the simulated player: one the disc is made for, the usual one of its TV standard first."""
+        pal = any(v.video.pal for v in self.d.vts.values())
+        order = (2, 4, 5, 1, 3, 6) if pal else (1, 2, 3, 4, 5, 6)
+        return next((n for n in order if not self.d.vmg.region_mask >> (n - 1) & 1), order[0])
+
     def explore(self) -> tuple[int, int | None]:
         """Fills self.nodes; returns (first play node, root node)."""
-        d, r = self.d, vm.Regs(self.d.vmg.menu_video.wide)
+        d, r = self.d, vm.Regs(self.d.vmg.menu_video.wide, self._region())
         r.notes = notes = set()
         first = self.go(("fp",), r)
         start = r.copy()
@@ -668,6 +679,10 @@ class Explorer:
         for _ in range(len(plan.items) + 1):
             loc = (VTST, plan.vts, plan.items[i][0])
             c = plan.items[i][1]
+            pc = d.pgc(loc).cells[c]
+            if pc.still or pc.still_vobu:
+                self.note(f"{self.tname(plan)[:1].upper()}{self.tname(plan)[1:]} holds still pictures for some time; the "
+                          "converted video does not wait there.")
             r.elapse(d.cell(loc, c).ms)
             arr = self.advance(self._after_cell(loc, c, r), r)
             i += 1

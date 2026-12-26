@@ -215,8 +215,17 @@ class MenuProbe:
     black: bool = False
 
 
-def menu(path, cells, has_audio: bool, max_bytes=16 << 20) -> MenuProbe:
-    """Decodes a menu at postage-stamp size: does it move, is it black, does it make a sound."""
+def menu(path, cells, has_audio: bool) -> MenuProbe:
+    """Decodes a menu at postage-stamp size: does it move, is it black, does it make a sound. The first seconds nearly always
+    tell; only when something is still open more is read (animated menus are minutes long, 100 MB are not unusual)."""
+    size = sum(c.last_sector - c.first_sector + 1 for c in cells) * 2048
+    r = _menu_part(path, cells, has_audio, 3 << 20)
+    if size > 3 << 20 and (r.still or r.black or has_audio and not r.audible):
+        r = _menu_part(path, cells, has_audio, 16 << 20)
+    return r
+
+
+def _menu_part(path, cells, has_audio: bool, max_bytes) -> MenuProbe:
     f = open_cells(path, cells)
 
     def feed():

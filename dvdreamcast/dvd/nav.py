@@ -54,6 +54,7 @@ class Nav:
     ilvu_ea: int                      # last sector of this interleaved unit, relative
     ilvu_next: int                    # start of the next unit of the same angle, relative; NONE32 none
     has_video: bool
+    next_vobu: int                    # next VOBU of the same cell (skips other angles), relative; NONE32 none
     hli: Hli | None
 
 
@@ -80,6 +81,11 @@ def _hli(d: bytes, wide: bool) -> Hli | None:
     return h
 
 
+def _next(x: int) -> int:
+    """VOBU search entry: bit 31 = has video, 30 = more video in between, the rest an offset (all ones = none)."""
+    return x & 0x3FFFFFFF if 0 < x & 0x3FFFFFFF < 0x3FFFFFFF else NONE32
+
+
 def parse_nav(d: bytes, wide: bool = False) -> Nav | None:
     if not is_nav(d):
         return None
@@ -87,4 +93,5 @@ def parse_nav(d: bytes, wide: bool = False) -> Nav | None:
     lbn, ea, ref1 = struct.unpack_from(">III", d, DSI + 4)
     cat, iea, inext = struct.unpack_from(">HII", d, DSI + 0x20)
     return Nav(lbn, s, e, ea, struct.unpack_from(">H", d, DSI + 0x18)[0], d[DSI + 0x1B], bool(cat & 0x4000),
-               bool(cat & 0x2000), iea, inext if inext else NONE32, ref1 not in (0, NONE32), _hli(d, wide))
+               bool(cat & 0x2000), iea, inext if inext else NONE32, ref1 not in (0, NONE32),
+               _next(struct.unpack_from(">I", d, DSI + 0xEA + 80)[0]), _hli(d, wide))

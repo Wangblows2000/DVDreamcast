@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from .errors import DvdError
 from .ifo import Ifo, IfoError, Pgc, TitleEntry, VideoAttr, parse_ifo
 from .iso import SECTOR, Image
-from .nav import Hli, Nav, parse_nav
+from .nav import NONE32, Hli, Nav, parse_nav
 
 log = logging.getLogger("dvdreamcast")
 VMGM, VTSM, VTST = "VMGM", "VTSM", "VTS"           # domains; a location is (domain, vts, pgcn)
@@ -139,8 +139,8 @@ class Disc:
         out, p, end = [], c.first, self.nav(loc, c.last_vobu)
         while len(out) < 100000 and p <= c.last:
             n = self.nav(loc, p)
-            if not n or not n.ilvu:
-                return None if not out else out
+            if not n or not n.ilvu:                # angles that do not switch seamlessly may carry no unit links
+                break
             stop = p + n.ilvu_ea
             has_next = n.ilvu_next < 0x3FFFFFFF and p + n.ilvu_next <= c.last and p + n.ilvu_next > p
             after = self.nav(loc, p + n.ilvu_next) if has_next else None
@@ -149,7 +149,28 @@ class Disc:
             if not after:
                 break
             p += n.ilvu_next
+        if not out or not out[-1][0] <= c.last_vobu <= out[-1][1]:
+            out = self._vobu_chain(loc, c) or out       # unit links missing or wrong
         return out or None
+
+    def _vobu_chain(self, loc, c):
+        """The same units found through the VOBU search links (as players do); None when those do not reach the end."""
+        out, p = [], c.first
+        for _ in range(100000):
+            n = self.nav(loc, p)
+            if not n:
+                return None
+            stop, dur = p + n.vobu_ea, max(0, n.e_ptm - n.s_ptm)
+            if out and out[-1][1] + 1 == p:
+                out[-1] = (out[-1][0], stop, out[-1][2] + dur)
+            else:
+                out.append((p, stop, dur))
+            if p == c.last_vobu:
+                return out
+            if n.next_vobu == NONE32 or p + n.next_vobu > c.last_vobu:
+                return None
+            p += n.next_vobu
+        return None
 
     def cell(self, loc, i) -> CellInfo:
         key = (loc, i)
@@ -165,7 +186,8 @@ class Disc:
         else:
             total = (z.e_ptm - a.s_ptm) & 0xFFFFFFFF if a and z else 0
         # the navigation packs are exact; the IFO time only has the last word when the clock restarts inside the cell
-        if total and (abs(total - r.dur) < 90000 or not r.dur and total < 90000 * 36000):
+        # (its NTSC timecode may count 30 instead of 29.97 pictures per second: 0.1 % of a long cell)
+        if total and (abs(total - r.dur) < 90000 + r.dur // 500 or not r.dur and total < 90000 * 36000):
             r.dur = total
         if parts:
             f = r.dur / total if total else 0

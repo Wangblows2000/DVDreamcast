@@ -2,9 +2,11 @@
 from __future__ import annotations
 import hashlib
 import logging
+import os
 import struct
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ..model import AudioTrack, Button, Cell, Chapter, Menu, Project, Source, SubTrack, Title, VideoInfo
@@ -212,17 +214,20 @@ def _analyze(im, progress, cancel) -> Project:
     # menus without buttons are only worth a node when there is something to see or hear
     probes: dict = {}
 
+    def sample(seg):
+        """(cells, has sound, ms) of a menu that has to be decoded to know it, None for the usual still menu."""
+        cl = _CellList()
+        for c in seg.cells:
+            cl.add(disc, seg.loc, c)
+        if seg.buttons_cell is not None and cl.ms < 1000:
+            return None
+        return cl.cells, bool(audio_tracks(disc.ifo(seg.loc).menu_audio, disc.pgc(seg.loc).audio_control)) or seg.loc[0] == VTST, cl.ms
+
     def look(seg):
         if seg.cells not in (known := probes.setdefault(seg.loc, {})):
             check()
-            cl = _CellList()
-            for c in seg.cells:
-                cl.add(disc, seg.loc, c)
-            if seg.buttons_cell is not None and cl.ms < 1000:      # the usual still menu
-                known[seg.cells] = (probe.MenuProbe(), cl.ms)
-                return known[seg.cells]
-            has = bool(audio_tracks(disc.ifo(seg.loc).menu_audio, disc.pgc(seg.loc).audio_control)) or seg.loc[0] == VTST
-            known[seg.cells] = (probe.menu(im.path, cl.cells, has), cl.ms)
+            job = sample(seg)
+            known[seg.cells] = (probe.menu(im.path, *job[:2]), job[2]) if job else (probe.MenuProbe(), 0)
         return known[seg.cells]
 
     def visible(seg):
@@ -253,10 +258,26 @@ def _analyze(im, progress, cancel) -> Project:
     for n in raws:
         if n.type == "menu":
             segs.setdefault(graph.seg_key(n.seg), (n.seg, []))[1].append(n)
+    progress(0.75, "Looking at the menus")
+    todo = []                                      # discs with dozens of animated menus: decode the samples side by side
+    for seg, _ in segs.values():
+        if seg.cells not in probes.get(seg.loc, {}) and (job := sample(seg)):
+            todo.append((seg, *job))
+    if todo:
+        with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+            runs = [(seg, ms, pool.submit(probe.menu, im.path, cells, has)) for seg, cells, has, ms in todo]
+            try:
+                for i, (seg, ms, r) in enumerate(runs):
+                    check()
+                    progress(0.75 + 0.13 * i / len(runs), f"Looking at menu {i + 1} of {len(runs)}")
+                    probes.setdefault(seg.loc, {})[seg.cells] = (r.result(), ms)
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
     menu_ids, taken = {}, {}
     for i, (k, (seg, ns)) in enumerate(segs.items()):
         check()
-        progress(0.75 + 0.15 * i / len(segs), "Looking at the menus")
+        progress(0.88 + 0.02 * i / len(segs), "Reading the menu buttons")
         menu_ids[k] = f"m{i + 1:03d}"
         name = graph.menu_name(ex, seg.loc, ns)
         taken[name] = taken.get(name, 0) + 1

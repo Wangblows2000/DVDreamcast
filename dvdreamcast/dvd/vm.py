@@ -1,7 +1,8 @@
 """Evaluator for DVD virtual machine commands (8 bytes each). It only computes registers and the resulting link; what a
 link means on the disc (which menu, which title) is resolved in explore.py.
 
-Register reference: 0..15 = GPRM, 0x80 | n = SPRM n. Simulated player: all regions, parental control off, English.
+Register reference: 0..15 = GPRM, 0x80 | n = SPRM n. Simulated player: one region (chosen in explore.py),
+parental control off, English.
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ class Regs:
     """All state the commands can see. set_a / set_s record a SetSTN of the current transition (None = untouched)."""
     __slots__ = ("g", "counters", "s", "rsm", "set_a", "set_s", "steps", "rnd", "notes")
 
-    def __init__(self, wide=False):
+    def __init__(self, wide=False, region=1):
         self.g = [0] * 16
         self.counters = 0             # bit n: GPRM n counts seconds
         self.s = [0] * 24
@@ -34,10 +35,10 @@ class Regs:
         self.s[4] = self.s[5] = self.s[7] = 1
         self.s[8] = 1 << 10
         self.s[12], self.s[13] = 0x5553, 15           # parental country US, level "off"
-        self.s[14] = 0x0C00 if wide else 0x0100       # preferred aspect; 4:3 TV with letterbox
+        self.s[14] = 0x0C00 if wide else 0x0200       # 16:9 TV, or 4:3 TV with letterbox (bits 8-9: 1 pan-scan, 2 letterbox)
         self.s[15] = 0x7CFC                           # decodes every audio format
         self.s[16] = self.s[18] = EN
-        self.s[20] = 0xFF                             # all regions
+        self.s[20] = 1 << (region - 1)                # exactly one bit: "enhanced" discs refuse region-free players
         self.rsm = None               # resume information: set by explore.py
         self.set_a = self.set_s = None
         self.steps = self.rnd = 0
@@ -121,6 +122,8 @@ def _set(v, r: Regs):
 
 def _linksub(v):
     n = bits(v, 4, 5)
+    if not v & 0xFC1F:                # link code 0 without a button is a Nop: the next command follows
+        return None
     return (LINKSUB[n], bits(v, 15, 6)) if n in LINKSUB else None
 
 
@@ -180,13 +183,11 @@ def run(cmds, r: Regs):
             op = bits(v, 51, 4)
             if op and _cond(v, r):
                 if op == 1:                        # Goto line (1-based)
-                    pc = bits(v, 7, 8) - 1
+                    pc = bits(v, 7, 8) - 1 if v & 0xFF else pc      # there is no line 0: go on
                 elif op == 2:                      # Break
                     return None
                 elif op == 3:                      # SetTmpPML: granted, continue at the line
-                    r.s[13], pc = bits(v, 11, 4), bits(v, 7, 8) - 1
-                    if pc < 0:
-                        return None
+                    r.s[13], pc = bits(v, 11, 4), bits(v, 7, 8) - 1 if v & 0xFF else pc
         elif t == 1:
             if _cond(v, r):
                 link = _jump(v) if bits(v, 60, 1) else _link(v)
