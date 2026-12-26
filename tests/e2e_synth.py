@@ -262,8 +262,9 @@ def convert(case):
     p.build.output_dir, p.build.output_name = str(work / "out"), case
     if case == "E":
         p.build.titles["t002"].include = False
-    if case == "D":                                    # an artificially small CD
-        small = lambda kind, minutes=80: int(os.environ.get("CAP", 3_600_000))
+    if case == "D":                                    # an artificially small CD; only maximum quality may split
+        p.build.profile = "quality"
+        small = lambda kind, minutes=80: int(os.environ.get("CAP", 2_000_000))
         image.capacity = plan.capacity = small
     r = build.build(p, work / "work")
     for x in r.plans:

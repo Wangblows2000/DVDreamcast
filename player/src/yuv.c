@@ -5,7 +5,8 @@
  * yuv_tex_stride(w) / 32. The converter packs the rows without a gap (row = "U size" macroblocks), so a width that is not a
  * multiple of 32 is padded with one repeated macroblock per row.
  *
- * COLOUR: the PVR turns a YUV422 texel into RGB with fixed factors (Holly manual; measured with player/tests/dec_yuv.c):
+ * COLOUR: the PVR turns a YUV422 texel into RGB with fixed factors (dec_run.py --colour checks them on 64 fields
+ * at five sizes in the emulator: within 0.9 of 255; not measured on a console):
  *     R = Y + 11/8 (V-128)      G = Y - 11/32 (U-128) - 11/16 (V-128)      B = Y + 55/32 (U-128)
  * = 1.375, 0.344, 0.688, 1.719: BT.601 coefficients on FULL RANGE data (JPEG: 1.402, 0.344, 0.714, 1.772), Y is not
  * expanded. The PC encoder must therefore produce BT.601 full range (Y 0..255, ffmpeg: scale=...:out_color_matrix=bt601:
@@ -13,8 +14,11 @@
  *
  * Together with normal rendering: the store queues are shared, so they are held (sq_lock, the KOS mutex) for at most four
  * macroblocks at a time; other users of KOS' SQ functions and pvr_prim() just take turns. Polygon data and YUV data have
- * separate paths behind the TA FIFO (0x10000000 / 0x10800000), so a scene may be open meanwhile. Only one picture may be
- * converted at a time. A scene that is still being drawn must not use the texture being written: give each its own. */
+ * separate paths behind the TA FIFO (0x10000000 / 0x10800000), so a scene may be open meanwhile. But the START
+ * of a render resets the converter (found by the player's author in the emulator, see yuvrow.c): no scene may be finished
+ * between yuv_begin and yuv_end. yuv_begin works for a single macroblock row too, so the player converts row by row. Do not run
+ * a PVR DMA (vertex DMA, texture DMA) at the same time either: the CPU must not write to the TA area during one. Only one
+ * picture may be converted at a time. A scene that is still being drawn must not use the texture being written: give each its own. */
 #include "m1v_priv.h"
 
 int yuv_tex_stride(int w) { return (w + 31) & ~31; }
@@ -25,7 +29,7 @@ static struct { int mbs; uint8_t *out; int stride, x, y; } st;
 #ifdef __sh__
 #include <dc/pvr.h>
 #include <dc/sq.h>
-/* yuv_sh4.S: n macroblocks in the converter's order (U, V, 4 x Y, 8 x 8 bytes each); sq = store queue address */
+/* m1v_sh4.S: n macroblocks in the converter's order (U, V, 4 x Y, 8 x 8 bytes each); sq = store queue address */
 void yuv_send_sh4(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int ystride, int cstride, int n, uint32_t *sq);
 
 void yuv_begin(void *vram, int w, int h) {

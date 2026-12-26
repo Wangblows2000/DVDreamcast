@@ -29,7 +29,7 @@ the DejaVu licence is in `assets/LICENSE-DejaVu.txt`.
 | `manifest.c` | Loads `PROJECT.DCM` and checks every index before use |
 | `save.c` | Memory card file |
 | `ui.c`, `log.c` | On-screen elements; serial log |
-| `m1v.c`, `m1v_sh4.S`, `yuv.c`, `yuv_sh4.S` | MPEG-1 video decoder and YUV upload |
+| `m1v.c`, `m1v_sh4.S`, `yuv.c` | MPEG-1 video decoder and YUV upload |
 
 ## How it works
 

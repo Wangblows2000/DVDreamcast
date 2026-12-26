@@ -6,7 +6,7 @@ OUT ?= $(HOME)/.cache/dvdreamcast/scratch/dec
 ELF ?= $(OUT)/dec_bench.elf
 SRC = ../src/m1v.c ../src/yuv.c
 HDR = ../src/m1v_priv.h ../src/m1v_idct.h ../include/m1v.h dec_util.h
-ASM = $(wildcard ../src/m1v_sh4.S) ../src/yuv_sh4.S
+ASM = $(wildcard ../src/m1v_sh4.S)
 CF = -O2 -Wall -Wextra -I../include $(DEFS)
 host: $(OUT)/dec_host $(OUT)/dec_host_san $(OUT)/dec_fuzz
 $(OUT)/dec_host: dec_host.c $(SRC) $(HDR)
@@ -17,7 +17,10 @@ $(OUT)/dec_fuzz: dec_fuzz.c $(SRC) $(HDR)
 	gcc $(CF) -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ dec_fuzz.c $(SRC)
 elf: $(ELF)
 $(ELF): dec_bench.c $(SRC) $(ASM) $(HDR) FORCE
-	@python3 dec_clips.py $(CLIPS) > $(OUT)/clips.c
-	kos-cc $(CF) -I. -o $@ dec_bench.c $(OUT)/clips.c $(SRC) $(ASM)
+	@python3 dec_clips.py $(CLIPS) > $(ELF:.elf=_clips.c)
+	kos-cc $(CF) -I. -o $@ dec_bench.c $(ELF:.elf=_clips.c) $(SRC) $(ASM)
+colour: $(OUT)/dec_yuv.elf
+$(OUT)/dec_yuv.elf: dec_yuv.c $(SRC) $(ASM) $(HDR)
+	kos-cc $(CF) -o $@ dec_yuv.c $(SRC) $(ASM)
 FORCE:
-.PHONY: host elf FORCE
+.PHONY: host elf colour FORCE

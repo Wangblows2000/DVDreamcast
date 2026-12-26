@@ -6,7 +6,286 @@
 ! (back bank) * vector in 4 cycles. Behind blk: +256 T (8 x 8 floats, after the first pass), +512 rounded residuals, +576 saved
 ! registers. Cases: all frequencies < 4 (60 % of the blocks), horizontal ones < 4 (13 %), any.
     .little
-    .text
+    .section .sub9.m1v,"ax"
+
+    .balign 32
+    .global _m1v_coefs
+_m1v_coefs:
+    mov.l r8,@-r15
+    mov.l r9,@-r15
+    mov.l r10,@-r15
+    mov.l r11,@-r15
+    mov.l r12,@-r15
+    mov.l r13,@-r15
+    mov.l r14,@-r15
+    mov.l @r4+,r8
+    mov #-24,r11
+    mov.l @r4+,r9
+    mov #-16,r12
+    mov.l @r4+,r10
+    mov #-4,r13
+    mov.l @r4+,r0
+    tst r7,r7
+    mov.l r0,@-r15
+    bt/s 1f
+    mov #1,r3
+    mov.l @r6,r3
+    muls.w r3,r7
+    mov #0,r7
+    bra 2f
+    shlr16 r3
+1:  shll8 r3
+        .balign 4
+2:
+    mov r8,r0
+    shld r11,r0
+    shll2 r0
+    mov.l @(r0,r5),r1
+    sts macl,r0
+    mov r1,r2
+    shlr16 r2
+    mov r0,r14
+    shll r14
+    subc r14,r14
+    xor r12,r14
+    add r14,r0
+    shad r13,r0
+    extu.b r2,r14
+    or #1,r0
+    shlr8 r2
+    lds r0,fpul
+    tst r2,r2
+    bt/s .Lspecial
+    mov r14,r0
+.Lgot:
+    float fpul,fr0
+    add r4,r3
+    sub r0,r9
+    add r2,r6
+    cmp/pz r9
+    fmov.s fr0,@r3
+    shld r0,r8
+    mov.l @r6,r3
+    bf .Lrefill
+.Lrefilled:
+    muls.w r3,r1
+    cmp/pz r3
+    shlr16 r3
+    bf .Lbad
+    or r3,r7
+    bra 2b
+    nop
+.Lrefill:
+    mov.l @r15,r14
+    neg r9,r0
+    cmp/hs r14,r10
+    bt 8f
+    mov.w @r10+,r14
+    add #16,r9
+    swap.b r14,r14
+    extu.w r14,r14
+    shld r0,r14
+    bra .Lrefilled
+    or r14,r8
+8: cmp/eq r14,r10
+    bf 9f
+    mov.b @r10,r14
+    extu.b r14,r14
+    shll8 r14
+    shld r0,r14
+    or r14,r8
+9: add #2,r10
+    bra .Lrefilled
+    add #16,r9
+.Lbad:
+    bra .Lout
+    mov #-1,r7
+.Lspecial:
+    cmp/eq #1,r0
+    bf 1f
+    float fpul,fr0
+    add r4,r3
+    fmov.s fr0,@r3
+    add #-2,r9
+    cmp/pz r9
+    bt/s .Lout
+    shll2 r8
+    mov.l @r15,r14
+    neg r9,r0
+    cmp/hs r14,r10
+    bt 8f
+    mov.w @r10+,r14
+    add #16,r9
+    swap.b r14,r14
+    extu.w r14,r14
+    shld r0,r14
+    bra .Lout
+    or r14,r8
+8: cmp/eq r14,r10
+    bf 9f
+    mov.b @r10,r14
+    extu.b r14,r14
+    shll8 r14
+    shld r0,r14
+    or r14,r8
+9: add #2,r10
+    bra .Lout
+    add #16,r9
+.Lout:
+    add #-4,r4
+    mov.l r10,@-r4
+    mov.l r9,@-r4
+    mov.l r8,@-r4
+    add #4,r15
+    mov r7,r0
+    mov.l @r15+,r14
+    mov.l @r15+,r13
+    mov.l @r15+,r12
+    mov.l @r15+,r11
+    mov.l @r15+,r10
+    mov.l @r15+,r9
+    rts
+    mov.l @r15+,r8
+1:
+    cmp/eq #2,r0
+    bf 1f
+    mov r1,r2
+    shlr8 r2
+    extu.b r2,r2
+    extu.b r1,r1
+    mov r8,r0
+    shll8 r0
+    shll r0
+    bf/s .Lgot
+    mov #9,r0
+    bra .Lgot
+    neg r1,r1
+1:
+    cmp/eq #3,r0
+    bt 5f
+    mov r4,r0
+    add #-20,r0
+    mov.l @r0,r2
+    mov r8,r0
+    shlr16 r0
+    shll r0
+    mov.w @(r0,r2),r2
+    extu.w r2,r2
+    mov r2,r0
+    and #31,r0
+    tst r0,r0
+    bt .Lbad
+    shld r0,r8
+    sub r0,r9
+    cmp/pz r9
+    bt 3f
+    mov.l @r15,r14
+    neg r9,r0
+    cmp/hs r14,r10
+    bt 8f
+    mov.w @r10+,r14
+    add #16,r9
+    swap.b r14,r14
+    extu.w r14,r14
+    shld r0,r14
+    bra 3f
+    or r14,r8
+8: cmp/eq r14,r10
+    bf 9f
+    mov.b @r10,r14
+    extu.b r14,r14
+    shll8 r14
+    shld r0,r14
+    or r14,r8
+9: add #2,r10
+    bra 3f
+    add #16,r9
+3:
+    mov r2,r0
+    shlr2 r0
+    shlr r0
+    and #0x7C,r0
+    mov r2,r14
+    shlr8 r14
+    shlr2 r14
+    shll r14
+    extu.w r1,r1
+    or r14,r1
+    mov r0,r2
+    add #4,r2
+    cmp/pz r8
+    bt/s .Lgot1
+    mov #1,r0
+    neg r1,r1
+.Lgot1:
+    bra .Lgot
+    nop
+5:
+    mov r8,r2
+    mov #-18,r0
+    shld r0,r2
+    mov r2,r0
+    and #0xFC,r0
+    mov r0,r2
+    add #4,r2
+    mov #12,r0
+    shld r0,r8
+    sub r0,r9
+    cmp/pz r9
+    bt 3f
+    mov.l @r15,r14
+    neg r9,r0
+    cmp/hs r14,r10
+    bt 8f
+    mov.w @r10+,r14
+    add #16,r9
+    swap.b r14,r14
+    extu.w r14,r14
+    shld r0,r14
+    bra 3f
+    or r14,r8
+8: cmp/eq r14,r10
+    bf 9f
+    mov.b @r10,r14
+    extu.b r14,r14
+    shll8 r14
+    shld r0,r14
+    or r14,r8
+9: add #2,r10
+    bra 3f
+    add #16,r9
+3:
+    mov r8,r14
+    mov #-24,r0
+    shad r0,r14
+    mov r14,r0
+    tst #0x7F,r0
+    bf/s 4f
+    mov #8,r0
+    mov r8,r0
+    shlr16 r0
+    extu.b r0,r0
+    tst r14,r14
+    bt/s 6f
+    mov r0,r14
+    mov #1,r0
+    shll8 r0
+    sub r0,r14
+6:
+    mov #16,r0
+4:
+    tst r14,r14
+    bt .Lbad2
+    shll r14
+    bf/s 7f
+    extu.w r1,r1
+    neg r1,r1
+7:
+    bra .Lgot
+    add r14,r1
+.Lbad2:
+    bra .Lbad
+    nop
 
     .balign 32
     .global _m1v_copy16
@@ -114,6 +393,83 @@ _m1v_copy16:
     bf 6b
     rts
     mov.l @r15+,r14
+
+    .balign 32
+    .global _yuv_send_sh4
+_yuv_send_sh4:
+    mov.l r8,@-r15
+    mov.l r9,@-r15
+    mov.l r10,@-r15
+    sts.l pr,@-r15
+    mov.l @(16,r15),r9
+    mov.l @(20,r15),r10
+    mov.l @(24,r15),r0
+    fschg
+    add #32,r0
+    mov r7,r8
+    shll2 r8
+    shll r8
+1:  mov r9,r2
+    bsr 5f
+    mov r5,r3
+    bsr 5f
+    mov r6,r3
+    mov r7,r2
+    bsr 5f
+    mov r4,r3
+    add #8,r4
+    bsr 5f
+    mov r4,r3
+    add r8,r4
+    add #-8,r4
+    bsr 5f
+    mov r4,r3
+    add #8,r4
+    bsr 5f
+    mov r4,r3
+    sub r8,r4
+    add #8,r5
+    add #8,r6
+    dt r10
+    bf/s 1b
+    add #8,r4
+    fschg
+    lds.l @r15+,pr
+    mov.l @r15+,r10
+    mov.l @r15+,r9
+    rts
+    mov.l @r15+,r8
+    .balign 4
+5:
+    fmov @r3,dr0
+    add r2,r3
+    fmov @r3,dr2
+    add r2,r3
+    fmov @r3,dr4
+    add r2,r3
+    fmov @r3,dr6
+    add r2,r3
+    fmov dr6,@-r0
+    fmov dr4,@-r0
+    fmov dr2,@-r0
+    fmov dr0,@-r0
+    pref @r0
+    add #64,r0
+    fmov @r3,dr0
+    add r2,r3
+    fmov @r3,dr2
+    add r2,r3
+    fmov @r3,dr4
+    add r2,r3
+    fmov @r3,dr6
+    add r2,r3
+    fmov dr6,@-r0
+    fmov dr4,@-r0
+    fmov dr2,@-r0
+    fmov dr0,@-r0
+    pref @r0
+    rts
+    add #64,r0
 
     .balign 32
     .global _m1v_mc_00p
@@ -1228,6 +1584,7 @@ _m1v_mc_11a:
     rts
     mov.l @r15+,r8
 
+    .section .sub9.m1v,"ax"
     .balign 32
     .global _m1v_idct_add
 _m1v_idct_add:
@@ -1248,26 +1605,31 @@ _m1v_idct_add:
     add #80,r1
     fmov dr14,@-r1
     fmov dr12,@-r1
-    mov.l L_c1,r2
-    mov.w L_5121,r0
+    mov r9,r2
+    add #64,r2
+    add #64,r2
+    mov r0,r3
     fldi0 fr0
     fldi0 fr1
     mov.l L_lo1,r8
     not r8,r10
+    mov r3,r0
     add r2,r0
     fmov @r0+,dr12
     fmov @r0,dr14
     mov r7,r0
     tst #0x28,r0
-    bt 4f
-    tst #8,r0
+    bf 3f
+    bra 4f
+    nop
+3:  tst #8,r0
+    mov.l L_f1,r0
     bt 5f
-    bra 9f
+    jmp @r0
     nop
     .balign 4
-L_c1: .long _m1v_idct_c
 L_lo1: .long 0x00FF00FF
-L_5121: .word 512
+L_f1: .long .Lfull1
     .balign 4
 5:
     mov #64,r0
@@ -1513,6 +1875,8 @@ L_5121: .word 512
     fmov dr4,@-r3
     mov r3,r4
 6:
+    mov #0,r0
+7:  mov.l r0,@-r15
     fmov @r2+,xd0
     mov #2,r7
     fmov @r2+,xd2
@@ -1525,11 +1889,11 @@ L_5121: .word 512
     mov.l r2,@-r15
     bra 1f
     nop
-.LS1_0: bsr clampA
+.LS1_0: bsr clampA1
     nop
     bra .LS1_0b
     nop
-.LS1_1: bsr clampB
+.LS1_1: bsr clampB1
     nop
     bra .LS1_1b
     nop
@@ -1675,195 +2039,30 @@ L_5121: .word 512
 2:
     bra 3f
     nop
-.LS1_2: bsr clampA
+.LS1_2: bsr clampA1
     nop
     bra .LS1_2b
     nop
-.LS1_3: bsr clampB
+.LS1_3: bsr clampB1
     nop
     bra .LS1_3b
     nop
 3:
-    mov r6,r0
-    shll2 r0
-    shll r0
+    mov r6,r3
+    shll2 r3
+    mov.l @r15+,r2
+    shll r3
+    mov.l @r15+,r0
     add #-64,r4
-    sub r0,r5
+    sub r3,r5
+    tst r0,r0
     add #-64,r4
     add #4,r5
-    mov.l @r15,r2
-    fmov @r2+,xd0
-    mov #2,r7
-    fmov @r2+,xd2
-    fmov @r2+,xd4
-    fmov @r2+,xd6
-    fmov @r2+,xd8
-    fmov @r2+,xd10
-    fmov @r2+,xd12
-    fmov @r2+,xd14
-    add #4,r15
-    bra 1f
-    nop
-.LS2_0: bsr clampA
-    nop
-    bra .LS2_0b
-    nop
-.LS2_1: bsr clampB
-    nop
-    bra .LS2_1b
-    nop
-    .balign 4
-1:
-    fmov @r4+,dr0
-    fmov @r4+,dr2
-    fmov @r4+,dr4
-    fmov @r4+,dr6
-    ftrv xmtrx,fv0
-    fmov @r4+,dr8
-    fmov @r4+,dr10
-    fadd fr12,fr0
-    fadd fr12,fr1
-    fadd fr14,fr2
-    fadd fr14,fr3
-    ftrv xmtrx,fv4
-    fmov dr2,@-r1
-    fmov dr0,@-r1
-    mov.l @(56,r9),r11
-    fadd fr12,fr4
-    mov.l @(48,r9),r0
-    fadd fr12,fr5
-    mov.l @(60,r9),r12
-    shll16 r11
-    add r11,r0
-    mov.l @(52,r9),r3
-    mov.l @r5,r11
-    shll16 r12
-    add r12,r3
-    fadd fr14,fr7
-    mov r11,r12
-    shlr8 r11
-    and r8,r12
-    fadd fr14,fr6
-    add r12,r0
-    ftrv xmtrx,fv8
-    and r8,r11
-    mov r0,r12
-    add r11,r3
-    fmov dr6,@-r1
-    or r3,r12
-    fmov dr4,@-r1
-    tst r12,r10
-    mov.l @(40,r9),r14
-    bf .LS2_0
-.LS2_0b:
-    mov.l @(32,r9),r2
-    shll8 r3
-    mov.l @(44,r9),r12
-    or r3,r0
-    mov.l @(36,r9),r13
-    shll16 r14
-    mov.l r0,@r5
-    add r6,r5
-    fadd fr14,fr10
-    add r14,r2
-    mov.l @r5,r14
-    shll16 r12
-    fadd fr14,fr11
-    add r12,r13
-    mov r14,r12
-    shlr8 r14
-    fadd fr12,fr8
-    and r8,r14
-    fadd fr12,fr9
-    and r8,r12
-    fmov dr10,@-r1
-    add r12,r2
-    fmov @r4+,dr0
-    add r14,r13
-    mov r2,r12
-    or r13,r12
-    fmov dr8,@-r1
-    tst r12,r10
-    mov.l @(24,r9),r11
-    bf .LS2_1
-.LS2_1b:
-    mov.l @(16,r9),r0
-    shll8 r13
-    mov.l @(28,r9),r12
-    or r13,r2
-    fmov @r4+,dr2
-    shll16 r11
-    mov.l r2,@r5
-    add r11,r0
-    mov.l @(20,r9),r3
-    add r6,r5
-    ftrv xmtrx,fv0
-    mov.l @r5,r11
-    shll16 r12
-    add r12,r3
-    mov r11,r12
-    shlr8 r11
-    and r8,r11
-    fadd fr12,fr0
-    and r8,r12
-    fadd fr12,fr1
-    add r12,r0
-    fadd fr14,fr2
-    add r11,r3
-    fadd fr14,fr3
-    mov r0,r12
-    or r3,r12
-    tst r12,r10
-    fmov dr2,@-r1
-    bf .LS2_2
-.LS2_2b:
-    fmov dr0,@-r1
-    shll8 r3
-    mov.l @(8,r9),r14
-    or r3,r0
-    mov.l @(0,r9),r2
-    add #64,r1
-    mov.l @(12,r9),r12
-    shll16 r14
-    mov.l r0,@r5
-    add r6,r5
-    add r14,r2
-    mov.l @(4,r9),r13
-    shll16 r12
-    mov.l @r5,r14
-    add r12,r13
-    mov r14,r12
-    and r8,r12
-    shlr8 r14
-    and r8,r14
-    add r12,r2
-    add r14,r13
-    mov r2,r12
-    or r13,r12
-    tst r12,r10
-    bf .LS2_3
-.LS2_3b:
-    dt r7
-    shll8 r13
-    or r13,r2
-    mov.l r2,@r5
-    add r6,r5
-    bt 2f
-    bra 1b
-    nop
-2:
-    bra 3f
-    nop
-.LS2_2: bsr clampA
-    nop
-    bra .LS2_2b
-    nop
-.LS2_3: bsr clampB
-    nop
-    bra .LS2_3b
-    nop
-3:
-8:  mov r9,r1
+    bf 7f
+    bra 7b
+    mov #1,r0
+7:
+    mov r9,r1
     add #64,r1
     fmov @r1+,dr12
     fmov @r1+,dr14
@@ -1877,7 +2076,99 @@ L_5121: .word 512
     mov.l @r15+,r9
     rts
     mov.l @r15+,r8
-9:
+clampA1:
+    mov.l r2,@-r15
+    mov.l r11,@-r15
+    mov #0,r11
+    not r11,r11
+    extu.b r11,r11
+    exts.w r0,r2
+    sub r2,r0
+    cmp/hi r11,r2
+    bf/s 11f
+    shlr16 r0
+    cmp/pz r2
+    mov #0,r2
+    bf 11f
+    mov r11,r2
+11: exts.w r0,r0
+    cmp/hi r11,r0
+    bf 12f
+    cmp/pz r0
+    mov #0,r0
+    bf 12f
+    mov r11,r0
+12: shll16 r0
+    or r2,r0
+    exts.w r3,r2
+    sub r2,r3
+    cmp/hi r11,r2
+    bf/s 21f
+    shlr16 r3
+    cmp/pz r2
+    mov #0,r2
+    bf 21f
+    mov r11,r2
+21: exts.w r3,r3
+    cmp/hi r11,r3
+    bf 22f
+    cmp/pz r3
+    mov #0,r3
+    bf 22f
+    mov r11,r3
+22: shll16 r3
+    or r2,r3
+    mov.l @r15+,r11
+    rts
+    mov.l @r15+,r2
+clampB1:
+    mov.l r0,@-r15
+    mov.l r3,@-r15
+    mov #0,r3
+    not r3,r3
+    extu.b r3,r3
+    exts.w r2,r0
+    sub r0,r2
+    cmp/hi r3,r0
+    bf/s 11f
+    shlr16 r2
+    cmp/pz r0
+    mov #0,r0
+    bf 11f
+    mov r3,r0
+11: exts.w r2,r2
+    cmp/hi r3,r2
+    bf 12f
+    cmp/pz r2
+    mov #0,r2
+    bf 12f
+    mov r3,r2
+12: shll16 r2
+    or r0,r2
+    exts.w r13,r0
+    sub r0,r13
+    cmp/hi r3,r0
+    bf/s 21f
+    shlr16 r13
+    cmp/pz r0
+    mov #0,r0
+    bf 21f
+    mov r3,r0
+21: exts.w r13,r13
+    cmp/hi r3,r13
+    bf 22f
+    cmp/pz r13
+    mov #0,r13
+    bf 22f
+    mov r3,r13
+22: shll16 r13
+    or r0,r13
+    mov.l @r15+,r3
+    rts
+    mov.l @r15+,r0
+    .text
+    .balign 32
+.Lfull1:
     mov r4,r3
     add #124,r2
     add #124,r3
@@ -2285,13 +2576,13 @@ L_5121: .word 512
     fmov @r2+,xd14
     bra 1f
     nop
-.LS3_0: bsr clampC
+.LS2_0: bsr clampC1
     nop
-    bra .LS3_0b
+    bra .LS2_0b
     nop
-.LS3_0r: bsr clampD
+.LS2_0r: bsr clampD1
     nop
-    bra .LS3_0rb
+    bra .LS2_0rb
     nop
     .balign 4
 1:
@@ -2378,8 +2669,8 @@ L_5121: .word 512
     fadd fr14,fr9
     or r14,r13
     fadd fr14,fr6
-    bf .LS3_0
-.LS3_0b:
+    bf .LS2_0
+.LS2_0b:
     fadd fr14,fr7
     tst r13,r10
     fadd fr12,fr4
@@ -2387,8 +2678,8 @@ L_5121: .word 512
     fadd fr12,fr5
     shll8 r11
     fmov dr6,@-r1
-    bf .LS3_0r
-.LS3_0rb:
+    bf .LS2_0r
+.LS2_0rb:
     or r11,r0
     fmov dr4,@-r1
     shll8 r14
@@ -2420,8 +2711,8 @@ L_5121: .word 512
     tst r13,r10
     mov.l @(16,r9),r13
     shll16 r12
-    bf .LS3_1
-.LS3_1b:
+    bf .LS2_1
+.LS2_1b:
     add r12,r2
     mov.l @(4,r5),r12
     shll16 r13
@@ -2436,8 +2727,8 @@ L_5121: .word 512
     or r14,r13
     tst r13,r10
     shll8 r11
-    bf .LS3_1r
-.LS3_1rb:
+    bf .LS2_1r
+.LS2_1rb:
     or r11,r0
     shll8 r14
     mov.l r0,@r5
@@ -2451,108 +2742,30 @@ L_5121: .word 512
 2:
     bra 3f
     nop
-.LS3_1: bsr clampC
+.LS2_1: bsr clampC1
     nop
-    bra .LS3_1b
+    bra .LS2_1b
     nop
-.LS3_1r: bsr clampD
+.LS2_1r: bsr clampD1
     nop
-    bra .LS3_1rb
+    bra .LS2_1rb
     nop
 3:
-    bra 8b
-    nop
-clampA:
-    mov.l r2,@-r15
-    mov.l r11,@-r15
-    mov #0,r11
-    not r11,r11
-    extu.b r11,r11
-    exts.w r0,r2
-    sub r2,r0
-    cmp/hi r11,r2
-    bf/s 11f
-    shlr16 r0
-    cmp/pz r2
-    mov #0,r2
-    bf 11f
-    mov r11,r2
-11: exts.w r0,r0
-    cmp/hi r11,r0
-    bf 12f
-    cmp/pz r0
-    mov #0,r0
-    bf 12f
-    mov r11,r0
-12: shll16 r0
-    or r2,r0
-    exts.w r3,r2
-    sub r2,r3
-    cmp/hi r11,r2
-    bf/s 21f
-    shlr16 r3
-    cmp/pz r2
-    mov #0,r2
-    bf 21f
-    mov r11,r2
-21: exts.w r3,r3
-    cmp/hi r11,r3
-    bf 22f
-    cmp/pz r3
-    mov #0,r3
-    bf 22f
-    mov r11,r3
-22: shll16 r3
-    or r2,r3
+    mov r9,r1
+    add #64,r1
+    fmov @r1+,dr12
+    fmov @r1+,dr14
+    fschg
+    lds.l @r15+,pr
+    mov.l @r15+,r14
+    mov.l @r15+,r13
+    mov.l @r15+,r12
     mov.l @r15+,r11
+    mov.l @r15+,r10
+    mov.l @r15+,r9
     rts
-    mov.l @r15+,r2
-clampB:
-    mov.l r0,@-r15
-    mov.l r3,@-r15
-    mov #0,r3
-    not r3,r3
-    extu.b r3,r3
-    exts.w r2,r0
-    sub r0,r2
-    cmp/hi r3,r0
-    bf/s 11f
-    shlr16 r2
-    cmp/pz r0
-    mov #0,r0
-    bf 11f
-    mov r3,r0
-11: exts.w r2,r2
-    cmp/hi r3,r2
-    bf 12f
-    cmp/pz r2
-    mov #0,r2
-    bf 12f
-    mov r3,r2
-12: shll16 r2
-    or r0,r2
-    exts.w r13,r0
-    sub r0,r13
-    cmp/hi r3,r0
-    bf/s 21f
-    shlr16 r13
-    cmp/pz r0
-    mov #0,r0
-    bf 21f
-    mov r3,r0
-21: exts.w r13,r13
-    cmp/hi r3,r13
-    bf 22f
-    cmp/pz r13
-    mov #0,r13
-    bf 22f
-    mov r3,r13
-22: shll16 r13
-    or r0,r13
-    mov.l @r15+,r3
-    rts
-    mov.l @r15+,r0
-clampC:
+    mov.l @r15+,r8
+clampC1:
     mov.l r2,@-r15
     mov.l r3,@-r15
     mov #0,r3
@@ -2597,7 +2810,7 @@ clampC:
     mov.l @r15+,r3
     rts
     mov.l @r15+,r2
-clampD:
+clampD1:
     mov.l r0,@-r15
     mov.l r3,@-r15
     mov #0,r3
@@ -2643,6 +2856,7 @@ clampD:
     rts
     mov.l @r15+,r0
 
+    .text
     .balign 32
     .global _m1v_idct_put
 _m1v_idct_put:
@@ -2663,26 +2877,31 @@ _m1v_idct_put:
     add #80,r1
     fmov dr14,@-r1
     fmov dr12,@-r1
-    mov.l L_c0,r2
-    mov.w L_5120,r0
+    mov r9,r2
+    add #64,r2
+    add #64,r2
+    mov r0,r3
     fldi0 fr0
     fldi0 fr1
     mov.l L_lo0,r8
     not r8,r10
+    mov r3,r0
     add r2,r0
     fmov @r0+,dr12
     fmov @r0,dr14
     mov r7,r0
     tst #0x28,r0
-    bt 4f
-    tst #8,r0
+    bf 3f
+    bra 4f
+    nop
+3:  tst #8,r0
+    mov.l L_f0,r0
     bt 5f
-    bra 9f
+    jmp @r0
     nop
     .balign 4
-L_c0: .long _m1v_idct_c
 L_lo0: .long 0x00FF00FF
-L_5120: .word 512
+L_f0: .long .Lfull0
     .balign 4
 5:
     mov #64,r0
@@ -2928,6 +3147,8 @@ L_5120: .word 512
     fmov dr4,@-r3
     mov r3,r4
 6:
+    mov #0,r0
+7:  mov.l r0,@-r15
     fmov @r2+,xd0
     mov #2,r7
     fmov @r2+,xd2
@@ -2940,13 +3161,13 @@ L_5120: .word 512
     mov.l r2,@-r15
     bra 1f
     nop
-.LS4_0: bsr clampA
+.LS3_0: bsr clampA0
     nop
-    bra .LS4_0b
+    bra .LS3_0b
     nop
-.LS4_1: bsr clampB
+.LS3_1: bsr clampB0
     nop
-    bra .LS4_1b
+    bra .LS3_1b
     nop
     .balign 4
 1:
@@ -2996,8 +3217,8 @@ L_5120: .word 512
     shll16 r12
     ftrv xmtrx,fv0
     add r14,r2
-    bf .LS4_0
-.LS4_0b:
+    bf .LS3_0
+.LS3_0b:
     add r12,r13
     fmov dr10,@-r1
     shll8 r3
@@ -3018,8 +3239,8 @@ L_5120: .word 512
     shll16 r11
     fadd fr12,fr0
     add r11,r0
-    bf .LS4_1
-.LS4_1b:
+    bf .LS3_1
+.LS3_1b:
     add r12,r3
     fmov dr2,@-r1
     shll8 r13
@@ -3031,8 +3252,8 @@ L_5120: .word 512
     or r13,r2
     mov.l @(8,r9),r14
     mov.l r2,@r5
-    bf .LS4_2
-.LS4_2b:
+    bf .LS3_2
+.LS3_2b:
     mov.l @(12,r9),r12
     shll16 r14
     mov.l @(4,r9),r13
@@ -3045,8 +3266,8 @@ L_5120: .word 512
     or r13,r12
     tst r12,r10
     add r6,r5
-    bf .LS4_3
-.LS4_3b:
+    bf .LS3_3
+.LS3_3b:
     or r3,r0
     shll8 r13
     mov.l r0,@r5
@@ -3059,164 +3280,30 @@ L_5120: .word 512
     bf 1b
     bra 3f
     nop
-.LS4_2: bsr clampA
+.LS3_2: bsr clampA0
     nop
-    bra .LS4_2b
+    bra .LS3_2b
     nop
-.LS4_3: bsr clampB
+.LS3_3: bsr clampB0
     nop
-    bra .LS4_3b
+    bra .LS3_3b
     nop
 3:
-    mov r6,r0
-    shll2 r0
-    shll r0
+    mov r6,r3
+    shll2 r3
+    mov.l @r15+,r2
+    shll r3
+    mov.l @r15+,r0
     add #-64,r4
-    sub r0,r5
+    sub r3,r5
+    tst r0,r0
     add #-64,r4
     add #4,r5
-    mov.l @r15,r2
-    fmov @r2+,xd0
-    mov #2,r7
-    fmov @r2+,xd2
-    fmov @r2+,xd4
-    fmov @r2+,xd6
-    fmov @r2+,xd8
-    fmov @r2+,xd10
-    fmov @r2+,xd12
-    fmov @r2+,xd14
-    add #4,r15
-    bra 1f
-    nop
-.LS5_0: bsr clampA
-    nop
-    bra .LS5_0b
-    nop
-.LS5_1: bsr clampB
-    nop
-    bra .LS5_1b
-    nop
-    .balign 4
-1:
-    fmov @r4+,dr0
-    fmov @r4+,dr2
-    fmov @r4+,dr4
-    fmov @r4+,dr6
-    ftrv xmtrx,fv0
-    fmov @r4+,dr8
-    fmov @r4+,dr10
-    fadd fr12,fr0
-    fadd fr12,fr1
-    fadd fr14,fr2
-    fadd fr14,fr3
-    ftrv xmtrx,fv4
-    fmov dr2,@-r1
-    fmov dr0,@-r1
-    mov.l @(60,r9),r12
-    fadd fr12,fr4
-    mov.l @(56,r9),r11
-    fadd fr12,fr5
-    mov.l @(48,r9),r0
-    fadd fr14,fr6
-    fadd fr14,fr7
-    shll16 r11
-    mov.l @(52,r9),r3
-    shll16 r12
-    ftrv xmtrx,fv8
-    add r11,r0
-    add r12,r3
-    mov r0,r12
-    fmov dr6,@-r1
-    or r3,r12
-    fmov dr4,@-r1
-    tst r12,r10
-    fmov @r4+,dr0
-    fadd fr12,fr8
-    fmov @r4+,dr2
-    fadd fr12,fr9
-    mov.l @(40,r9),r14
-    fadd fr14,fr10
-    mov.l @(44,r9),r12
-    fadd fr14,fr11
-    mov.l @(32,r9),r2
-    shll16 r14
-    mov.l @(36,r9),r13
-    shll16 r12
-    ftrv xmtrx,fv0
-    add r14,r2
-    bf .LS5_0
-.LS5_0b:
-    add r12,r13
-    fmov dr10,@-r1
-    shll8 r3
-    mov r2,r12
-    or r13,r12
-    or r3,r0
-    fmov dr8,@-r1
-    tst r12,r10
-    mov.l @(24,r9),r11
-    mov.l r0,@r5
-    fadd fr14,fr2
-    mov.l @(28,r9),r12
-    fadd fr14,fr3
-    mov.l @(16,r9),r0
-    fadd fr12,fr1
-    mov.l @(20,r9),r3
-    shll16 r12
-    shll16 r11
-    fadd fr12,fr0
-    add r11,r0
-    bf .LS5_1
-.LS5_1b:
-    add r12,r3
-    fmov dr2,@-r1
-    shll8 r13
-    mov r0,r12
-    fmov dr0,@-r1
-    or r3,r12
-    add r6,r5
-    tst r12,r10
-    or r13,r2
-    mov.l @(8,r9),r14
-    mov.l r2,@r5
-    bf .LS5_2
-.LS5_2b:
-    mov.l @(12,r9),r12
-    shll16 r14
-    mov.l @(4,r9),r13
-    shll8 r3
-    mov.l @(0,r9),r2
-    shll16 r12
-    add r12,r13
-    add r14,r2
-    mov r2,r12
-    or r13,r12
-    tst r12,r10
-    add r6,r5
-    bf .LS5_3
-.LS5_3b:
-    or r3,r0
-    shll8 r13
-    mov.l r0,@r5
-    add r6,r5
-    or r13,r2
-    mov.l r2,@r5
-    add #64,r1
-    dt r7
-    add r6,r5
-    bf 1b
-    bra 3f
-    nop
-.LS5_2: bsr clampA
-    nop
-    bra .LS5_2b
-    nop
-.LS5_3: bsr clampB
-    nop
-    bra .LS5_3b
-    nop
-3:
-8:  mov r9,r1
+    bf 7f
+    bra 7b
+    mov #1,r0
+7:
+    mov r9,r1
     add #64,r1
     fmov @r1+,dr12
     fmov @r1+,dr14
@@ -3230,7 +3317,99 @@ L_5120: .word 512
     mov.l @r15+,r9
     rts
     mov.l @r15+,r8
-9:
+clampA0:
+    mov.l r2,@-r15
+    mov.l r11,@-r15
+    mov #0,r11
+    not r11,r11
+    extu.b r11,r11
+    exts.w r0,r2
+    sub r2,r0
+    cmp/hi r11,r2
+    bf/s 11f
+    shlr16 r0
+    cmp/pz r2
+    mov #0,r2
+    bf 11f
+    mov r11,r2
+11: exts.w r0,r0
+    cmp/hi r11,r0
+    bf 12f
+    cmp/pz r0
+    mov #0,r0
+    bf 12f
+    mov r11,r0
+12: shll16 r0
+    or r2,r0
+    exts.w r3,r2
+    sub r2,r3
+    cmp/hi r11,r2
+    bf/s 21f
+    shlr16 r3
+    cmp/pz r2
+    mov #0,r2
+    bf 21f
+    mov r11,r2
+21: exts.w r3,r3
+    cmp/hi r11,r3
+    bf 22f
+    cmp/pz r3
+    mov #0,r3
+    bf 22f
+    mov r11,r3
+22: shll16 r3
+    or r2,r3
+    mov.l @r15+,r11
+    rts
+    mov.l @r15+,r2
+clampB0:
+    mov.l r0,@-r15
+    mov.l r3,@-r15
+    mov #0,r3
+    not r3,r3
+    extu.b r3,r3
+    exts.w r2,r0
+    sub r0,r2
+    cmp/hi r3,r0
+    bf/s 11f
+    shlr16 r2
+    cmp/pz r0
+    mov #0,r0
+    bf 11f
+    mov r3,r0
+11: exts.w r2,r2
+    cmp/hi r3,r2
+    bf 12f
+    cmp/pz r2
+    mov #0,r2
+    bf 12f
+    mov r3,r2
+12: shll16 r2
+    or r0,r2
+    exts.w r13,r0
+    sub r0,r13
+    cmp/hi r3,r0
+    bf/s 21f
+    shlr16 r13
+    cmp/pz r0
+    mov #0,r0
+    bf 21f
+    mov r3,r0
+21: exts.w r13,r13
+    cmp/hi r3,r13
+    bf 22f
+    cmp/pz r13
+    mov #0,r13
+    bf 22f
+    mov r3,r13
+22: shll16 r13
+    or r0,r13
+    mov.l @r15+,r3
+    rts
+    mov.l @r15+,r0
+    .text
+    .balign 32
+.Lfull0:
     mov r4,r3
     add #124,r2
     add #124,r3
@@ -3638,13 +3817,13 @@ L_5120: .word 512
     fmov @r2+,xd14
     bra 1f
     nop
-.LS6_0: bsr clampC
+.LS4_0: bsr clampC0
     nop
-    bra .LS6_0b
+    bra .LS4_0b
     nop
-.LS6_0r: bsr clampD
+.LS4_0r: bsr clampD0
     nop
-    bra .LS6_0rb
+    bra .LS4_0rb
     nop
     .balign 4
 1:
@@ -3715,8 +3894,8 @@ L_5120: .word 512
     fadd fr14,fr9
     fmov dr10,@-r1
     fadd fr14,fr6
-    bf .LS6_0
-.LS6_0b:
+    bf .LS4_0
+.LS4_0b:
     fadd fr14,fr7
     shll8 r11
     fmov dr8,@-r1
@@ -3728,8 +3907,8 @@ L_5120: .word 512
     or r11,r0
     tst r13,r10
     fmov dr4,@-r1
-    bf .LS6_0r
-.LS6_0rb:
+    bf .LS4_0r
+.LS4_0rb:
     mov.l @(8,r9),r12
     shll8 r14
     mov.l r0,@r5
@@ -3753,15 +3932,15 @@ L_5120: .word 512
     mov.l @(28,r9),r2
     shll16 r13
     add r13,r14
-    bf .LS6_1
-.LS6_1b:
+    bf .LS4_1
+.LS4_1b:
     add r12,r2
     mov r2,r13
     or r14,r13
     tst r13,r10
     shll8 r11
-    bf .LS6_1r
-.LS6_1rb:
+    bf .LS4_1r
+.LS4_1rb:
     or r11,r0
     shll8 r14
     or r14,r2
@@ -3773,14 +3952,116 @@ L_5120: .word 512
     bf 1b
     bra 3f
     nop
-.LS6_1: bsr clampC
+.LS4_1: bsr clampC0
     nop
-    bra .LS6_1b
+    bra .LS4_1b
     nop
-.LS6_1r: bsr clampD
+.LS4_1r: bsr clampD0
     nop
-    bra .LS6_1rb
+    bra .LS4_1rb
     nop
 3:
-    bra 8b
-    nop
+    mov r9,r1
+    add #64,r1
+    fmov @r1+,dr12
+    fmov @r1+,dr14
+    fschg
+    lds.l @r15+,pr
+    mov.l @r15+,r14
+    mov.l @r15+,r13
+    mov.l @r15+,r12
+    mov.l @r15+,r11
+    mov.l @r15+,r10
+    mov.l @r15+,r9
+    rts
+    mov.l @r15+,r8
+clampC0:
+    mov.l r2,@-r15
+    mov.l r3,@-r15
+    mov #0,r3
+    not r3,r3
+    extu.b r3,r3
+    exts.w r0,r2
+    sub r2,r0
+    cmp/hi r3,r2
+    bf/s 11f
+    shlr16 r0
+    cmp/pz r2
+    mov #0,r2
+    bf 11f
+    mov r3,r2
+11: exts.w r0,r0
+    cmp/hi r3,r0
+    bf 12f
+    cmp/pz r0
+    mov #0,r0
+    bf 12f
+    mov r3,r0
+12: shll16 r0
+    or r2,r0
+    exts.w r11,r2
+    sub r2,r11
+    cmp/hi r3,r2
+    bf/s 21f
+    shlr16 r11
+    cmp/pz r2
+    mov #0,r2
+    bf 21f
+    mov r3,r2
+21: exts.w r11,r11
+    cmp/hi r3,r11
+    bf 22f
+    cmp/pz r11
+    mov #0,r11
+    bf 22f
+    mov r3,r11
+22: shll16 r11
+    or r2,r11
+    mov.l @r15+,r3
+    rts
+    mov.l @r15+,r2
+clampD0:
+    mov.l r0,@-r15
+    mov.l r3,@-r15
+    mov #0,r3
+    not r3,r3
+    extu.b r3,r3
+    exts.w r2,r0
+    sub r0,r2
+    cmp/hi r3,r0
+    bf/s 11f
+    shlr16 r2
+    cmp/pz r0
+    mov #0,r0
+    bf 11f
+    mov r3,r0
+11: exts.w r2,r2
+    cmp/hi r3,r2
+    bf 12f
+    cmp/pz r2
+    mov #0,r2
+    bf 12f
+    mov r3,r2
+12: shll16 r2
+    or r0,r2
+    exts.w r14,r0
+    sub r0,r14
+    cmp/hi r3,r0
+    bf/s 21f
+    shlr16 r14
+    cmp/pz r0
+    mov #0,r0
+    bf 21f
+    mov r3,r0
+21: exts.w r14,r14
+    cmp/hi r3,r14
+    bf 22f
+    cmp/pz r14
+    mov #0,r14
+    bf 22f
+    mov r3,r14
+22: shll16 r14
+    or r0,r14
+    mov.l @r15+,r3
+    rts
+    mov.l @r15+,r0

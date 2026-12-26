@@ -33,10 +33,11 @@ static struct { uint32_t held, down, rep; uint64_t next; } pad;
 #define DPAD (CONT_DPAD_UP | CONT_DPAD_DOWN | CONT_DPAD_LEFT | CONT_DPAD_RIGHT)
 
 static void position(pos_t_ *p);
-static void remember(const pos_t_ *p, bool write);
+static void remember(const pos_t_ *p);
+static bool save_due;                                                   /* the position changed: write the card at the next chance */
 static void __attribute__((noreturn)) to_bios(void) {
     pos_t_ p; position(&p);
-    if (mode == A_PLAY) remember(&p, false);
+    if (mode == A_PLAY) remember(&p);
     eng_close(); save_write();
     logf_("exit"); log_flush();
     gfx_shutdown(); arch_menu();
@@ -91,7 +92,7 @@ static void render(void) {
     need_draw = false; slow = gfx_fields;
     bool pic = (mode == A_PLAY || (mode == A_MENU && M.menu[U.menu].stream != DCF_NONE)) && eng_draw(S.tv169);
     gfx_overlays();
-    if (mode == A_LIST || mode == A_STOP || (mode == A_NONE && !pic)) gfx_grad(0, 0, 640, 480, 0xFF0A1830, 0xFF020408);
+    if (mode == A_LIST || mode == A_STOP || (mode == A_NONE && !pic)) gfx_grad(-32, 0, 704, 480, 0xFF0A1830, 0xFF020408);   /* the whole screen at 50 Hz, too */
     if (mode == A_PLAY) eng_draw_subs(S.tv169);
     if (mode == A_MENU) draw_menu();
     if (screen_fn) screen_fn(); else draw_app();
@@ -130,17 +131,37 @@ static void message_now(const char *title, const char *text) {          /* shown
 static void position(pos_t_ *p) {
     *p = (pos_t_){ P.title, eng_ms(), P.node, P.audio, P.sub, mode == A_PLAY && P.title >= 0 };
 }
-static void remember(const pos_t_ *p, bool write) {
+static void remember(const pos_t_ *p) {
     if (!p->valid) return;
+    const save_pos *o = save_find(M.h->project_id);                     /* an extra does not replace the position in the film */
+    if (o && o->title != p->title && o->title < M.h->titles.count && M.title[o->title].kind == DCM_KIND_FEATURE && M.title[p->title].kind != DCM_KIND_FEATURE) return;
     int dur = M.title[p->title].duration_ms;
-    save_pos s = { M.h->project_id, p->title, p->node < 0 ? 0xFFFF : p->node, p->ms > 10000 && p->ms < dur - 15000 ? p->ms : 0, 0, p->audio, p->sub, { 0 } };
-    save_put(&s);
-    if (write) save_write();
+    if (p->ms <= 10000) return;                                         /* hardly begun: an older position stays */
+    save_pos s = { M.h->project_id, p->title, p->node < 0 ? 0xFFFF : p->node, p->ms < dur - 15000 ? p->ms : 0, 0, p->audio, p->sub, { 0 } };
+    save_put(&s); save_due = true;
 }
+/* Writing takes about a second and blocks this thread: only while there is no sound. */
+static void save_flush(bool tell) {
+    static bool told;
+    if (!save_due) return;
+    save_due = false;
+    if (!save_write() && (tell || !told)) { told = true; say(IC_STOP, "Not saved: no free memory card"); }
+}
+/* The manifest may have been replaced (other disc of the set): drop what does not exist there. */
+static void pos_check(pos_t_ *p) {
+    if (p->title < 0 || p->title >= (int)M.h->titles.count) { p->valid = false; p->title = p->node = NO; return; }
+    const dcm_title *t = &M.title[p->title];
+    if (p->node >= (int)M.h->nodes.count || (p->node >= 0 && M.node[p->node].type != DCM_NODE_PLAY)) p->node = NO;
+    p->audio = p->audio >= (int)t->audio_count ? t->def_audio : p->audio; if (p->audio < 0 && t->audio_count) p->audio = t->def_audio;
+    if (p->sub >= (int)t->sub_count) p->sub = -1;
+    if (p->ms < 0 || p->ms > (int)t->duration_ms) p->ms = 0;
+}
+static bool is_menu(int node) { return node >= 0 && node < (int)M.h->nodes.count && M.node[node].type == DCM_NODE_MENU; }
 
 /* =============================================== disc changes =============================================== */
 /* Wait for disc `need` of this project (0: any disc of it that is acceptable now = the current one). 0 ok, 1 given up,
  * 2 other disc: start over. */
+static void dci_forget(void);
 static int wait_disc(int need, bool lost) {
     char title[96], text[256]; uint64_t next = 0; bool seen_open = lost; int bad = 0;
     static const char *const opts[] = { "Cancel" };
@@ -172,6 +193,8 @@ static int wait_disc(int need, bool lost) {
         if (idx != M.h->disc_index) {
             char err[128];
             if (!manifest_load(err, sizeof err)) { snprintf(text, sizeof text, "%s", err); bad = 3; need_draw = true; continue; }
+            int k = 0; for (int i = 0; i < nhist; i++) if (is_menu(hist[i])) hist[k++] = hist[i];
+            nhist = k; pos_check(&resume); dci_forget();
         }
         logf_("disc %d ok", idx);
         screen_fn = NULL; need_draw = true;
@@ -180,30 +203,45 @@ static int wait_disc(int need, bool lost) {
 }
 
 /* =============================================== menus =============================================== */
-static uint8_t *dci; static uint32_t dci_from, dci_to;                  /* loaded range of MENUS.DCI */
-static void dci_forget(void) { free(dci); dci = NULL; dci_from = dci_to = 0; }
+/* MENUS.DCI: a small file stays in RAM as a whole. Of a large one, the sectors of the present menu: its bitmaps can lie far apart,
+ * because equal bitmaps of several menus are stored once. */
+static uint8_t *dci; static uint16_t *dci_pos; static uint32_t dci_n;   /* file sector -> sector in dci + 1, 0 = not loaded */
+static void dci_forget(void) { free(dci); free(dci_pos); dci = NULL; dci_pos = NULL; dci_n = 0; }
+static const uint8_t *dci_at(uint32_t off, uint32_t size) {
+    uint32_t a = off / 2048, b = (off + size - 1) / 2048;
+    return dci && b < dci_n && dci_pos[a] && dci_pos[b] == dci_pos[a] + (b - a) ? dci + (dci_pos[a] - 1) * 2048 + off % 2048 : NULL;
+}
 static void dci_prepare(const dcm_menu *m) {
-    const dfile *f = disc_find("MENUS.DCI"); uint32_t a = ~0u, b = 0;
-#define SPAN_OF(i) do { if ((i) != DCF_NONE) { const dcm_image *g = &M.image[i]; if (g->off < a) a = g->off; if (g->off + g->size > b) b = g->off + g->size; } } while (0)
-    SPAN_OF(m->overlay);
-    for (int i = 0; i < m->button_count; i++) { const dcm_button *k = &M.button[m->first_button + i]; SPAN_OF(k->img_normal); SPAN_OF(k->img_select); SPAN_OF(k->img_action); }
-    if (!f || a >= b || (dci && a >= dci_from && b <= dci_to)) return;
-    if (f->size <= 1536 * 1024) { a = 0; b = f->size; }                 /* usual: everything stays in RAM */
-    a &= ~2047u; b = (b + 2047) & ~2047u; dci_forget();
-    if (b - a > 2048 * 1024 || !(dci = memalign(32, b - a))) { dci = NULL; logf_("error menu images are too large"); return; }
-    for (uint32_t o = a; o < b; o += 131072) {
-        uint32_t n = b - o < 131072 ? b - o : 131072;
-        if (disc_read(dci + (o - a), f->lba + o / 2048, n / 2048) != D_OK) { dci_forget(); logf_("error MENUS.DCI cannot be read"); return; }
+    const dfile *f = disc_find("MENUS.DCI"); uint32_t n = f ? (f->size + 2047) / 2048 : 0, k = 0; bool miss = false;
+    uint16_t *pos = n ? calloc(n, sizeof *pos) : NULL;
+    if (!pos) return;
+#define WANT(i) do { if ((i) != DCF_NONE) { const dcm_image *g = &M.image[i]; if (!dci_at(g->off, g->size)) miss = true; \
+        for (uint32_t s = g->off / 2048; s < n && s <= (g->off + g->size - 1) / 2048; s++) pos[s] = 1; } } while (0)
+    WANT(m->overlay);
+    for (int i = 0; i < m->button_count; i++) { const dcm_button *b = &M.button[m->first_button + i]; WANT(b->img_normal); WANT(b->img_select); WANT(b->img_action); }
+    if (!miss) { free(pos); return; }
+    dci_forget();
+    for (uint32_t s = 0, last = 0; s < n; s++) {                        /* usual: everything; else read on over small gaps, no seeks */
+        if (n <= 768) pos[s] = 1;
+        else if (pos[s]) { if (last && s - last < 16) while (last < s) pos[last++] = 1; last = s + 1; }
     }
-    dci_from = a; dci_to = b;
+    for (uint32_t s = 0; s < n; s++) if (pos[s]) pos[s] = ++k;
+    if (k > 1024 || !(dci = memalign(32, k * 2048))) { free(pos); dci = NULL; logf_("error menu images are too large"); return; }
+    dci_pos = pos; dci_n = n;
+    for (uint32_t s = 0, c; s < n; s += c) {
+        for (c = 1; pos[s] && c < 64 && s + c < n && pos[s + c]; c++) ;
+        if (pos[s] && disc_read(dci + (pos[s] - 1) * 2048, f->lba + s, c) != D_OK) { dci_forget(); logf_("error MENUS.DCI cannot be read"); return; }
+    }
 }
 static void img(tex *t, uint32_t i) {
     tex_free(t);
     if (i == DCF_NONE) return;
-    const dcm_image *g = &M.image[i];
-    if (dci && g->off >= dci_from && g->off + g->size <= dci_to && !tex_load(t, dci + (g->off - dci_from), g->size)) logf_("error menu image %lu", (unsigned long)i);
+    const dcm_image *g = &M.image[i]; const uint8_t *d = dci_at(g->off, g->size);
+    if (d && !tex_load(t, d, g->size)) logf_("error menu image %lu", (unsigned long)i);
 }
+static uint8_t last_btn[1024];                                          /* by menu: the button that was selected last */
 static void menu_leave(void) {
+    if (U.menu >= 0 && U.menu < COUNT(last_btn)) last_btn[U.menu] = U.btn;
     if (U.menu >= 0 && U.normal) for (int i = 0; i < M.menu[U.menu].button_count; i++) tex_free(&U.normal[i]);
     free(U.normal); U.normal = NULL; tex_free(&U.overlay); tex_free(&U.sel); tex_free(&U.action);
     U.menu = U.node = NO; U.on = U.shown = false; U.act_until = 0;
@@ -216,21 +254,22 @@ static void menu_select(int b) {
 }
 static bool go(int node);
 static void menu_enter(int node) {
-    static uint8_t last_btn[1024]; const dcm_node *n = &M.node[node]; int menu = n->a, b; const dcm_menu *m = &M.menu[menu]; char name[16];
+    const dcm_node *n = &M.node[node]; int menu = n->a, b; const dcm_menu *m = &M.menu[menu]; char name[16];
     logf_("node %d menu %d", node, menu);
+    if (U.menu >= 0 && U.menu < COUNT(last_btn)) last_btn[U.menu] = U.btn;
     snprintf(name, sizeof name, "M%03d.DCV", (int)m->stream);
     if (m->stream != DCF_NONE && M.h->disc_count > 1 && !disc_find(name) && M.h->disc_index != 1) {      /* menus live on disc 1 */
+        eng_close(); save_flush(false); menu_leave(); mode = A_NONE; P.title = NO;
         int r = wait_disc(1, false);
         if (r == 2) { restart = true; return; }
-        if (r) { go(NO); return; }
-        m = &M.menu[menu]; n = &M.node[node]; dci_forget();
+        if (r || !is_menu(node)) { go(NO); return; }
+        n = &M.node[node]; menu = n->a; m = &M.menu[menu]; dci_forget();
     }
-    if (U.menu >= 0 && U.menu < COUNT(last_btn)) last_btn[U.menu] = U.btn;
     b = n->b == 0xFFFFFFFE ? (menu < COUNT(last_btn) ? last_btn[menu] : 0) : (int)n->b;
     if (b < 0 || b >= m->button_count) b = 0;
     menu_leave(); over = O_NONE; info = false;
     eng_close();                                                        /* the reader must not compete for the drive; the picture stays */
-    dci_prepare(m);
+    save_flush(false); dci_prepare(m);
     U.menu = menu; U.node = node; U.normal = calloc(m->button_count + 1, sizeof(tex));
     img(&U.overlay, m->overlay);
     if (U.normal) for (int i = 0; i < m->button_count; i++) img(&U.normal[i], M.button[m->first_button + i].img_normal);
@@ -287,7 +326,8 @@ static void play(int title, int ms, int node, int au, int su, bool paused) {
     P.end_ms = T()->duration_ms + 1000;
     if (node >= 0 && M.node[node].type == DCM_NODE_PLAY && M.node[node].a == (uint32_t)title && M.node[node].c != DCF_NONE) P.end_ms = ch_ms(M.node[node].c);
     if (ms >= P.end_ms) P.end_ms = T()->duration_ms + 1000;
-    log_tracks(); eng_title(title, ms, au, su, paused); need_draw = true;
+    log_tracks(); if (save_due) { eng_close(); save_flush(false); }
+    eng_title(title, ms, au, su, paused); need_draw = true;
 }
 /* The DVD's stream number if a menu or the viewer chose one, else the default of the title. */
 static int pick(int want, int def, uint32_t first, int count, const dcm_track *t) {
@@ -303,7 +343,7 @@ static void play_title(int title, int chapter, int node) {
     play(title, ms, node, a, s, false);
 }
 static void title_list(void) {
-    menu_leave(); eng_close(); mode = A_LIST; over = O_NONE; info = false; page = P_TITLES; sel = resume.valid ? resume.title : 0; top = 0; P.title = NO; need_draw = true;
+    menu_leave(); eng_close(); save_flush(false); mode = A_LIST; over = O_NONE; info = false; page = P_TITLES; sel = resume.valid ? resume.title : 0; top = 0; P.title = NO; need_draw = true;
     logf_("title list");
 }
 
@@ -331,23 +371,25 @@ static bool go(int node) {
     title_list();
     return true;
 }
+static int menu_node(int node) {                                        /* the disc menu that belongs to a play node; NO: there is none */
+    uint32_t n = node >= 0 ? M.node[node].menu : DCF_NONE;
+    return n != DCF_NONE ? (int)n : (int)M.h->root_node;                /* DCF_NONE becomes -1 = NO */
+}
 static void to_menu(void) {                                             /* the Menu button */
-    uint32_t n = DCF_NONE;
-    if (mode == A_PLAY) { position(&resume); remember(&resume, false); if (P.node >= 0) n = M.node[P.node].menu; }
-    if (n == DCF_NONE) n = M.h->root_node;
-    go((int)n);
+    if (mode == A_PLAY) { position(&resume); remember(&resume); }
+    go(menu_node(mode == A_PLAY ? P.node : NO));
 }
 static void stop(void) {
     position(&resume); eng_stats(); eng_close(); mode = A_STOP; over = O_NONE; info = false; need_draw = true;
     logf_("stop %d", resume.ms);
-    render(); remember(&resume, true);
+    render(); remember(&resume); save_due = true; save_flush(true);
 }
 static void resume_play(void) { play(resume.title, resume.ms, resume.node, resume.audio, resume.sub, false); }
 
 static void finished(void) {
     if (repeat_mode == REP_TITLE) { eng_seek(0); return; }
     eng_stats(); logf_("end");
-    pos_t_ p; position(&p); p.ms = 0; remember(&p, false); resume.valid = false;
+    pos_t_ p; position(&p); p.ms = T()->duration_ms; remember(&p); if (resume.title == P.title) resume.valid = false;
     int node = P.node;
     follow(node >= 0 ? M.node[node].next : DCF_NONE);
 }
@@ -377,13 +419,17 @@ static void toggle_pause(void) {
 static void play_tick(void) {
     int st = eng_state(), ms = eng_ms(), c = ch_at(ms);
     if (st == E_NEEDDISC) {
-        pos_t_ p; position(&p); remember(&p, true);
+        pos_t_ p; position(&p); remember(&p); save_flush(false);
         int r = wait_disc(eng_need_disc(), false);
         if (r == 2) restart = true; else if (r) { eng_close(); resume = p; mode = A_STOP; need_draw = true; }
+        else if (pos_check(&p), !p.valid) go(NO);
         else { mode = A_PLAY; play(p.title, p.ms, p.node, p.audio, p.sub, false); }
         return;
     }
     if (st == E_ENDED) { finished(); return; }
+    static uint64_t paused; static bool kept;                           /* a pause of 2 s: many switch the console off now */
+    if (st != E_PAUSED) { paused = now_ms(); kept = false; }
+    else if (!kept && now_ms() - paused > 2000) { kept = true; pos_t_ p; position(&p); remember(&p); save_flush(false); }
     if (st == E_RUN) {
         if (c != P.chapter) {
             /* repeat: leaving the chapter by itself goes back; a jump moves the repeated chapter */
@@ -436,7 +482,7 @@ static bool p_off(int p) {
     case P_CHAPTERS: case P_TIME: case P_REPEAT: case P_STOP: return !pl;
     case P_AUDIO: return !pl || !T()->audio_count;
     case P_SUBS: return !pl || !T()->sub_count;
-    case P_MENU: return !pl || (M.h->root_node == DCF_NONE && (P.node < 0 || M.node[P.node].menu == DCF_NONE));
+    case P_MENU: return !pl || menu_node(P.node) < 0;
     default: return false;
     }
 }
@@ -450,11 +496,18 @@ static int p_count(void) {
     default: return 3;
     }
 }
+static const char *kind_word(int i) {                                   /* film or bonus, where the disc has both and the name does not say it */
+    static const char *const say_so[] = { "film", "feature", "movie", "bonus", "extra", "trailer" }; const char *n = mstr(M.title[i].name_str);
+    int k = M.title[i].kind; bool mixed = false;
+    for (uint32_t j = 0; j < M.h->titles.count; j++) if (M.title[j].kind != M.title[0].kind) mixed = true;
+    for (; *n; n++) for (int j = 0; j < COUNT(say_so); j++) if (!strncasecmp(n, say_so[j], strlen(say_so[j]))) return "";
+    return !mixed ? "" : k == DCM_KIND_FEATURE ? "Film  " : k == DCM_KIND_EXTRA ? "Bonus  " : "";
+}
 static void p_row(int i, row *r) {
     const dcm_track *t;
     switch (page) {
     case P_TITLES:
-        snprintf(r->text, sizeof r->text, "%s", mstr(M.title[i].name_str)); snprintf(r->right, sizeof r->right, "%s", ui_time(M.title[i].duration_ms));
+        snprintf(r->text, sizeof r->text, "%s", mstr(M.title[i].name_str)); snprintf(r->right, sizeof r->right, "%s%s", kind_word(i), ui_time(M.title[i].duration_ms));
         r->mark = i == P.title; r->icon = IC_PLAY; break;
     case P_CHAPTERS: {
         const char *n = i < (int)T()->chapter_count ? mstr(M.chapter[T()->first_chapter + i].name_str) : "";
@@ -499,7 +552,7 @@ static int p_current(void) {
 static void p_choose(void) {
     static const char *const keep[] = { "Keep this setting", "Go back" };
     switch (page) {
-    case P_TITLES: over = O_NONE; if (P.title >= 0) { position(&resume); remember(&resume, false); } play_title(sel, 0, NO); break;
+    case P_TITLES: over = O_NONE; if (P.title >= 0) { position(&resume); remember(&resume); } play_title(sel, 0, NO); break;
     case P_CHAPTERS: over = O_NONE; set_chapter(sel, 0); break;
     case P_AUDIO: if (sel != P.audio) set_audio(sel); break;
     case P_SUBS: if (sel - 1 != P.sub) set_sub(sel - 1); break;
@@ -558,7 +611,8 @@ static void draw_app(void) {
         ui_hint(408, h); return;
     }
     if (mode == A_STOP) {
-        static const char *const h[] = { "A", "Continue", "B", "Title list", NULL }; char b[128];
+        const char *h[] = { "A", "Continue", "B", "Title list", "X", "Disc menu", NULL }; char b[128];
+        if (menu_node(resume.node) < 0) h[4] = NULL;
         gfx_icon(IC_STOP, 296, 130, 48, C_ACCENT);
         gfx_text(320 - gfx_textw(1, "Stopped") / 2, 186, 1, C_TEXT, "Stopped");
         snprintf(b, sizeof b, "%s", mstr(M.title[resume.title].name_str)); int w = gfx_textw(0, b);
@@ -597,14 +651,15 @@ static void playback_error(void) {
 static void removed(void) {
     pos_t_ p; position(&p); int m = mode, node = U.node; bool paused = eng_state() == E_PAUSED;
     logf_("disc removed");
-    eng_close(); if (m == A_PLAY) { remember(&p, true); resume = p; }
+    eng_close(); if (m == A_PLAY) { remember(&p); save_flush(false); resume = p; }
     menu_leave(); mode = A_NONE; over = O_NONE; dci_forget();
     int r = wait_disc(0, true);
     if (r == 2) { restart = true; return; }
     if (r == 1) { restart = true; return; }                             /* cancelled: the start screen explains what to do */
-    if (m == A_PLAY) play(p.title, p.ms, p.node, p.audio, p.sub, paused);
-    else if (m == A_MENU) menu_enter(node);
-    else mode = m;
+    if (m == A_PLAY) { pos_check(&p); if (p.valid) play(p.title, p.ms, p.node, p.audio, p.sub, paused); else go(NO); }
+    else if (m == A_MENU) { if (is_menu(node)) menu_enter(node); else go((int)M.h->root_node); }
+    else if (m == A_STOP && !resume.valid) title_list();
+    else { mode = m; if (sel >= (int)M.h->titles.count) sel = 0; }
 }
 
 static void boot(void) {                                                /* a disc was inserted: load it and start */
@@ -662,6 +717,7 @@ int main(void) {
             else if (mode == A_MENU) menu_tick();
             else if (mode == A_STOP) {
                 if (pad.down & (CONT_A | CONT_START)) resume_play(); else if (pad.down & CONT_B) title_list();
+                else if ((pad.down & CONT_X) && menu_node(resume.node) >= 0) go(menu_node(resume.node));
             } else if (mode == A_LIST) {
                 int n = M.h->titles.count;
                 if (pad.rep & CONT_DPAD_UP) sel = sel ? sel - 1 : n - 1;

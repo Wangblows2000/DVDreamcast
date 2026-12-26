@@ -401,6 +401,7 @@ def test_cancel_and_resume(dvd, player, tmp_path, monkeypatch):
 def test_two_discs(dvd, player, tmp_path, monkeypatch):
     p = copy.deepcopy(dvd)
     p.build.output_dir, p.build.profile, p.build.video_kbps = str(tmp_path / "out"), "quality", 1000
+    p.build.audio_rate = 44100                                          # a lower one would save the second disc
     small = build.build(p, tmp_path / "w0").actual_bytes[0] + (512 << 10) - 300_000        # a little too small for one disc
     guess = plan.menu_overhead(p)[0]                                    # the estimate for these tiny menus is more than such a disc holds
     monkeypatch.setattr(plan, "menu_overhead", lambda q: (guess, 700_000))

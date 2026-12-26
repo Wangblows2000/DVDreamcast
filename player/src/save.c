@@ -36,12 +36,14 @@ void save_load(void) {
 }
 const save_pos *save_find(uint32_t id) { for (int i = 0; i < NPOS; i++) if (D.pos[i].ms && D.pos[i].project_id == id) return &D.pos[i]; return NULL; }
 void save_put(const save_pos *p) {
-    int k = 0;                                         /* same project, else the oldest entry (free ones have stamp 0) */
+    int k = 0; save_pos n = *p;                        /* same project, else the oldest entry (free ones have stamp 0) */
     for (int i = 0; i < NPOS; i++) if (D.pos[i].ms && D.pos[i].project_id == p->project_id) { k = i; goto found; }
     if (!p->ms) return;
     for (int i = 1; i < NPOS; i++) if (D.pos[i].stamp < D.pos[k].stamp) k = i;
 found:
-    if (p->ms) { D.pos[k] = *p; D.pos[k].stamp = ++D.stamp; } else memset(&D.pos[k], 0, sizeof D.pos[k]);
+    n.stamp = D.pos[k].stamp;
+    if (!p->ms) { if (D.pos[k].title == p->title) memset(&D.pos[k], 0, sizeof D.pos[k]); }      /* another title's position stays */
+    else if (memcmp(&n, &D.pos[k], sizeof n)) { D.pos[k] = n; D.pos[k].stamp = ++D.stamp; }
 }
 bool save_write(void) {
     D.set = S;

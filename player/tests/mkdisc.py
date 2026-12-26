@@ -66,13 +66,13 @@ class Dcm:
     def image(s, im):
         if im is None: return mf.NONE
         x, y, w, h, d = im; s.dci += bytes(-len(s.dci) % 4); o = len(s.dci); s.dci += d; return s.add('images', o, len(d), x, y, w, h)
-    def title(s, name, ms, parts, chapters, audio, subs, aspect=0, da=0, ds=-1):
+    def title(s, name, ms, parts, chapters, audio, subs, aspect=0, da=0, ds=-1, kind=0):
         a = [len(s.t[k]) for k in ('parts', 'chapters', 'audio', 'subs')]
         for i, p in enumerate(parts): s.add('parts', *p, i + 1, 0)
         for c in chapters: s.add('chapters', c, s.str(''))
         for i, (l, n, ch) in enumerate(audio): s.add('audio', l.encode(), s.str(n), ch, 2, 0, i)
         for i, (l, n, fl) in enumerate(subs): s.add('subs', l.encode(), s.str(n), 0, 0, fl, i)
-        return s.add('titles', s.str(name), ms, a[0], len(parts), a[1], len(chapters), a[2], len(audio), a[3], len(subs), aspect, 0, da if audio else -1, ds, 0)
+        return s.add('titles', s.str(name), ms, a[0], len(parts), a[1], len(chapters), a[2], len(audio), a[3], len(subs), aspect, kind, da if audio else -1, ds, 0)
     def menu(s, stream, buttons, overlay=None, hold=0, loop=0, start=0, aspect=0, flags=0):
         fb = len(s.t['buttons'])
         for x, y, w, h, nav, fl, n, se, ac in buttons: s.add('buttons', x, y, w, h, *nav, fl, 0, 0, 0, s.image(n), s.image(se), s.image(ac))
@@ -134,7 +134,7 @@ def build(out, player, variant='main', sec=40):
     def dcm(disc=1):
         d = Dcm(disc=disc, discs=2 if opt.get('discs') else 1, flags=1 if num == 25 else 0)
         d.title('Main title', round(n * 1000 * den / num), pl, ch_ms, [('en', 'English', 2), ('de', 'Deutsch', 2), ('en', 'Commentary é', 1)][:len(au)], [('en', 'English', 0), ('de', 'Deutsch', 2)], asp)
-        d.title('Wide extra with a very long name that does not fit on one line', 6006, [(0, 6006, 1)], [0], [('fr', 'Français', 2)], [], 1)
+        d.title('Wide extra with a very long name that does not fit on one line', 6006, [(0, 6006, 1)], [0], [('fr', 'Français', 2)], [], 1, kind=1)
         if opt.get('nomenus'): return d
         def btn(i, k, text, y, fl=0): return (170, y, 300, 44, ((i - 1) % k, (i + 1) % k, i, i), fl, None, bmp('', 0, (255, 255, 0), (300, 44), 170, y), bmp('', 0, (255, 60, 60), (300, 44), 170, y))
         def ov(ts, y0): 
@@ -156,7 +156,7 @@ def build(out, player, variant='main', sec=40):
     b = bytearray(data['PROJECT.DCM'])
     if opt.get('corrupt') == 'crc': b[400] ^= 0x55
     if opt.get('corrupt') == 'ref':                           # valid checksum, impossible index
-        nodes = struct.unpack_from('<I', b, 44 + 7 * 8)[0]; struct.pack_into('<I', b, nodes + 4, 77); b[12:16] = bytes(4); struct.pack_into('<I', b, 12, zlib.crc32(b))
+        nodes = struct.unpack_from('<I', b, 40 + 7 * 8)[0]; struct.pack_into('<I', b, nodes + 4, 77); b[12:16] = bytes(4); struct.pack_into('<I', b, 12, zlib.crc32(b))
     if opt.get('corrupt') == 'ver': struct.pack_into('<H', b, 4, 2)
     data['PROJECT.DCM'] = bytes(b)
     if opt.get('drop'): files.pop(opt['drop'], None); data.pop(opt['drop'], None)

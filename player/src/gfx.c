@@ -13,6 +13,7 @@ static tex fonts[2], icons;
 static uint64_t banks;                                 /* used 16-entry palette banks */
 static struct { pvr_ptr_t p; int bank; uint32_t when; } dead[96];
 static uint32_t spread[1024];                          /* bits of n moved to the even positions */
+static float xs = 1;                                   /* horizontal scale, see gfx_init */
 static uint8_t *scratch;                               /* 1024 x 512 at 4 bpp */
 static uint32_t started = ~0u;                         /* field in which the last render began */
 static void ta_lock(void) { gfx_ta_want = true; mutex_lock(&gfx_ta); gfx_ta_want = false; }
@@ -95,6 +96,9 @@ void gfx_init(bool hz50) {
     }
     can50 = cable != CT_VGA; hz50 = hz50 && can50;
     vid_set_mode(cable == CT_VGA ? DM_640x480_VGA : hz50 ? DM_640x480_PAL_IL : DM_640x480_NTSC_IL, PM_RGB565);
+    /* 50 Hz: 480 of the 576 lines are used (the TA cannot draw more), and a pixel is 12/11 as wide as high. Everything is made
+     * narrower by that, so that circles stay round: a border on all sides instead of a picture that is too wide. */
+    xs = hz50 ? 11.0f / 12 : 1;
     /* KOS' PAL mode has the vblank interrupt of NTSC (line 260), but its picture ends at line 285: flip after it */
     if (hz50) PVR_SET(PVR_VPOS_IRQ, 21 << 16 | 288);
     gfx_hz = hz50 ? 50.0f : 59.94f;
@@ -125,6 +129,7 @@ void gfx_overlays(void) { pvr_list_finish(); pvr_list_begin(PVR_LIST_TR_POLY); }
 void gfx_end(void) { pvr_list_finish(); pvr_scene_finish(); pvr_wait_ready(); started = gfx_fields; mutex_unlock(&gfx_ta); }   /* ready = the render runs */
 
 static void quad(float x, float y, float w, float h, float u0, float v0, float u1, float v1, uint32_t c0, uint32_t c1) {
+    x = 320 + (x - 320) * xs; w *= xs;
     pvr_vertex_t v[4] = {
         { .flags = PVR_CMD_VERTEX, .x = x, .y = y, .u = u0, .v = v0, .argb = c0 },
         { .flags = PVR_CMD_VERTEX, .x = x + w, .y = y, .u = u1, .v = v0, .argb = c0 },
@@ -148,7 +153,7 @@ void gfx_video(pvr_ptr_t t, int w, int h, rectf d) {
     pvr_txr_set_stride(yuv_tex_stride(w));
     header(PVR_LIST_OP_POLY, PVR_TXRFMT_YUV422 | PVR_TXRFMT_NONTWIDDLED | PVR_TXRFMT_X32_STRIDE, tw, th, t);
     /* scaled pictures: half a texel in, so that the filter does not pick up the memory next to the picture */
-    float iu = d.w == w ? 0 : 0.5f, iv = d.h == h ? 0 : 0.5f;
+    float iu = d.w * xs == w ? 0 : 0.5f, iv = d.h == h ? 0 : 0.5f;
     quad(d.x, d.y, d.w, d.h, iu / tw, iv / th, (w - iu) / tw, (h - iv) / th, 0xffffffff, 0xffffffff);
 }
 void gfx_grad(float x, float y, float w, float h, uint32_t c0, uint32_t c1) {

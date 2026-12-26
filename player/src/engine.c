@@ -54,7 +54,7 @@ static int64_t clk, start_t; static double sm; static uint32_t sm_field;
 static double scan_ms; static uint64_t scan_time, scan_shown, scan_began, stats_at; static int scan_pics;
 static uint8_t *work;
 static struct { unsigned shown, late, dropped, underruns, n, dn; double av, avmax, dec, decmax; } st;
-typedef struct { bool used; uint32_t id, start, end; int track, x, y, w, h; tex t; } subtex;
+typedef struct { bool used, forced; uint32_t id, start, end; int track, x, y, w, h; tex t; } subtex;
 static subtex subs[6]; static uint32_t subs_sig;
 
 static inline int64_t ftime(const dcv *f, int64_t n) { return n * f->h.fps_den * rate / f->h.fps_num; }
@@ -500,7 +500,7 @@ static void subs_update(void) {
             const dcm_track *s = &M.sub[t->first_sub + i];
             if ((s->flags & DCM_TRK_FORCED) && audio >= 0 && audio < (int)t->audio_count && !strcmp(s->lang, M.audio[t->first_audio + audio].lang)) track = i;
         }
-    for (int i = 0; i < COUNT(subs); i++) if (subs[i].used && (subs[i].end <= now || subs[i].track != track)) { tex_free(&subs[i].t); subs[i].used = false; }
+    for (int i = 0; i < COUNT(subs); i++) if (subs[i].used && (subs[i].end <= now || subs[i].track != track || (sub < 0 && !subs[i].forced))) { tex_free(&subs[i].t); subs[i].used = false; }
     mutex_lock(&mx); unsigned a = qt, b = qh; mutex_unlock(&mx);
     for (; track >= 0 && a != b && !loaded; a++) {
         const entry *e = &q[a % NQ];
@@ -516,7 +516,7 @@ static void subs_update(void) {
                 else if (subs[i].id == v->id && subs[i].start == v->start_ms) break;
             }
             if (i < COUNT(subs) || fr < 0) continue;
-            subs[fr] = (subtex){ true, v->id, v->start_ms, v->end_ms, track, v->x, v->y, v->w, v->h, { 0 } };
+            subs[fr] = (subtex){ true, v->flags & DCV_SUB_FORCED, v->id, v->start_ms, v->end_ms, track, v->x, v->y, v->w, v->h, { 0 } };
             if (!tex_load(&subs[fr].t, e->buf + v->off, v->size)) logf_("error subtitle %lu cannot be shown", (unsigned long)v->id);
             loaded = true;                                 /* one per field is enough */
         }
@@ -526,11 +526,22 @@ static void subs_update(void) {
 }
 void eng_draw_subs(bool tv169) {
     uint32_t now = eng_ms();
+#ifdef DVDC_TEST_SWAP
+    static int last = -1; int on = -1;
+#endif
     if (state == E_SCAN) return;
     for (int i = 0; i < COUNT(subs); i++) if (subs[i].used && subs[i].start <= now && now < subs[i].end) {
         rectf r = pic_map(src.aspect, tv169, subs[i].x, subs[i].y, subs[i].w, subs[i].h);
         gfx_tex(&subs[i].t, r.x, r.y, r.w, r.h, 0xffffffff);
+#ifdef DVDC_TEST_SWAP
+        on = subs[i].start;
+#endif
     }
+#ifdef DVDC_TEST_SWAP                                      /* for tests/run.py: what is on the screen, and the title time when that changed */
+    if (on != last && last >= 0) logf_("sub hide %d at %lu", last, (unsigned long)now);
+    if (on != last && on >= 0) logf_("sub show %d at %lu", on, (unsigned long)now);
+    last = on;
+#endif
 }
 
 void eng_stats(void) {

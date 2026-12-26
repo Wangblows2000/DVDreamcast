@@ -13,11 +13,11 @@ def beeps(run):
 
 def main(run):
     acc = np.cumsum([0] + [int(r['audio_frames']) for r in csv.DictReader(open(run + '/frames.csv'))])
-    on, offs, prev = beeps(run), [], False
+    on, offs, prev = beeps(run), [], True
     names = [l.split()[1] for l in open(run + '/steps') if l.startswith('P ')]
     fields = [int(l.split()[1]) for l in open(run + '/input.log') if re.search(r'step \d+ P done', l)]
     for m in zip(names, fields):
-        if not m[0].startswith('z'): prev = False; continue
+        if not m[0].startswith('z'): prev = True; continue      # lit at the first picture: its beginning was not seen
         im = Image.open(f'{run}/{m[0]}.png').convert('L'); lit = im.getpixel((im.width // 2, im.height // 2 - 40)) > 190
         if lit and not prev:
             s = acc[m[1]]; k = on[np.argmin(abs(on - s))]; offs.append((s - k) / 44.1); print(f'{m[0]} field {m[1]} offset {offs[-1]:+.1f} ms')

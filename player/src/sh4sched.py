@@ -9,10 +9,10 @@ import os, re
 GROUP = dict(
     MT='mov tst cmp/eq cmp/hi cmp/pl cmp/pz cmp/gt cmp/ge cmp/hs clrt nop',
     EX='add sub shll shlr shll2 shlr2 shll8 shlr8 shll16 shlr16 shld shad and or xor not neg extu.b extu.w exts.b exts.w swap.b swap.w xtrct dt movt shar shal subc rotl rotr addc negc',
-    LS='mov.b mov.w mov.l fmov fldi0 fldi1 flds fsts pref lds mova fabs fneg sts',
+    LS='mov.b mov.w mov.l fmov fldi0 fldi1 flds fsts pref lds mova fabs fneg fmov.s',
     FE='fadd fsub fmul fmac ftrv fipr float ftrc',
     BR='bf bt bf/s bt/s bra',
-    CO='mul.l muls.w mulu.w movca.l fschg frchg')
+    CO='sts mul.l muls.w mulu.w movca.l fschg frchg')
 G = {op: g for g, ops in GROUP.items() for op in ops.split()}
 RMW = set('add sub and or xor shld shad xtrct shll shlr shll2 shlr2 shll8 shlr8 shll16 shlr16 dt fadd fsub fmul shar shal subc rotl rotr addc'.split())
 
@@ -38,7 +38,8 @@ class Ins:
             s.r['T'] = 1
             for x in tag.replace('out', '').split(): s.r[x] = 1; s.w[x] = 1
             return
-        lat = {'MT': 0, 'EX': 1, 'LS': 2, 'FE': 3, 'CO': 4}[s.group]
+        if s.op == 'muls.w': s.r = {o: 1 for o in ops}; s.w = {'macl': 4}; s.lock = 1; return
+        lat = {'MT': 0, 'EX': 1, 'LS': 2, 'FE': 3, 'CO': 3}[s.group]
         if s.op == 'mov' and ops[0][0] == '#': s.group = 'EX'; lat = 1
         if s.op == 'mov' and ops[0][0] == '@': raise ValueError(line)
         for i, o in enumerate(ops):
@@ -58,6 +59,7 @@ class Ins:
                     else: s.r[x] = 1
         if s.op in ('fmov', 'mov') and not s.mem and ops[0][0] != '#': s.group = 'LS' if s.op == 'fmov' else 'MT'; [s.w.__setitem__(x, 0) for x in s.w]
         if s.op in ('fldi0', 'fldi1'): s.w = {x: 0 for x in s.w}
+        if s.op == 'lds': s.w = {ops[-1]: 1}
         if s.op == 'ftrv':
             f = regs(ops[1]); s.w = {f[i]: 4 + i for i in range(4)}
         if s.op == 'tst' or s.op.startswith('cmp') or s.op in ('dt', 'shll', 'shlr', 'subc', 'shal', 'shar', 'addc', 'negc'): s.w['T'] = 1

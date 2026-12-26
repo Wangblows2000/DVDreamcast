@@ -83,8 +83,8 @@ void ui_goto(const int *d, int cur, int dur) {
     char b[40]; snprintf(b, sizeof b, "Length %s", ui_time(dur)); gfx_text(320 - gfx_textw(0, b) / 2, 240, 0, C_DIM, b);
 }
 void ui_help(void) {
-    static const char *const l[][2] = { { "AS", "Play / pause" }, { "B", "Stop, again: title list" }, { "LR", "Rewind / fast forward (x2 - x16)" },
-        { "+", "Left, right: previous / next chapter" }, { "+", "Up: control panel, down: information" }, { "X", "Change the audio track" },
+    static const char *const l[][2] = { { "AS", "Play / pause" }, { "B", "Stop, then B: titles, X: disc menu" }, { "LR", "Rewind / fast forward (x2 - x16)" },
+        { "+", "Left, right: previous / next chapter" }, { "+", "Up: panel, down: information" }, { "X", "Change the audio track" },
         { "Y", "Change the subtitles" }, { "ABXYS", "Together: leave the player" } };
     ui_box(56, 40, 528, 60 + COUNT(l) * 34);
     gfx_icon(IC_HELP, 70, 48, 40, C_ACCENT); gfx_text(122, 50, 1, C_TEXT, "Controls");

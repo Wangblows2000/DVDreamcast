@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generates m1v_sh4.S (checked in; run this again only after changing it: python3 m1v_sh4.py).
 The code below is written in natural order; sh4sched.sched() interleaves FPU and integer work for the dual-issue pipeline."""
-import os, sys
+import os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sh4sched import sched
 out = []
@@ -21,11 +21,11 @@ def four(s, disp, order, add, dst, slow):
     return c + ['mov %s,%s' % (l0, t), 'or %s,%s' % (l1, t), 'tst %s,%s' % (t, HI), 'bf %s ;out %s %s' % (slow, l0, l1),
                 'shll8 ' + l1, 'or %s,%s' % (l1, l0), 'mov.l %s,%s ;dst%s' % (l0, dst, slow)]
 
-def loop(name, body, stubs, before):
+def loop(name, body, stubs, before, add):
     """body: scheduled as one block. stubs: [(label, set)], the first `before` go in front of the loop (bf reaches 256 bytes)"""
     b = sched(body, name)
     def stub(k):
-        l, s = stubs[k]; return ['%s: bsr clamp%s' % (l, s), '    nop', '    bra %sb' % l, '    nop']
+        l, s = stubs[k]; return ['%s: bsr clamp%s%d' % (l, s, add), '    nop', '    bra %sb' % l, '    nop']
     if before:
         E('    bra 1f', '    nop')
         for k in range(before): E(*stub(k))
@@ -41,24 +41,23 @@ def loop(name, body, stubs, before):
 XF = lambda p: ['fmov @%s+,xd%d ;c' % (p, i) for i in range(0, 16, 2)]
 uid = 0
 def sweep4(add):
-    """T (8 rows of [0 2 1 3]) * matrix -> 4 pixel columns; cst (r2) = matrices for pixels 0..3 and 4..7"""
+    """T (8 rows of [0 2 1 3]) * matrix -> 4 pixel columns, twice; r2 = matrices for pixels 0..3 and 4..7"""
     global uid
-    for h in range(2):
-        uid += 1
-        if h: E('    mov.l @r15,r2')
-        code(XF('r2') + ['mov #2,' + CNT])
-        if not h: E('    mov.l r2,@-r15')
-        else: E('    add #4,r15')
-        b = []
-        for k in range(4):
-            f = 4 * (k % 3); slot = (3 - k) * 16
-            b += ['fmov @%s+,dr%d ;T' % (BLK, f), 'fmov @%s+,dr%d ;T' % (BLK, f + 2), 'ftrv xmtrx,fv%d' % f,
-                  'fadd fr12,fr%d' % f, 'fadd fr12,fr%d' % (f + 1), 'fadd fr14,fr%d' % (f + 2), 'fadd fr14,fr%d' % (f + 3),
-                  'fmov dr%d,@-%s ;res%d' % (f + 2, FS, slot), 'fmov dr%d,@-%s ;res%d' % (f, FS, slot)]
-            b += four('AB'[k & 1], slot, (0, 1, 2, 3), add, '@' + DST, '.LS%d_%d' % (uid, k)) + ['add %s,%s' % (ST, DST)]
-        b += ['add #64,' + FS, 'dt ' + CNT]
-        loop('sweep4 add=%d' % add, b, [('.LS%d_%d' % (uid, k), 'AB'[k & 1]) for k in range(4)], 2)
-        if not h: code(['add #-64,' + BLK, 'add #-64,' + BLK, 'mov %s,r0' % ST, 'shll2 r0', 'shll r0', 'sub r0,' + DST, 'add #4,' + DST])
+    uid += 1
+    E('    mov #0,r0', '7:  mov.l r0,@-r15')                                  # 0: left half, 1: right half
+    code(XF('r2') + ['mov #2,' + CNT])
+    E('    mov.l r2,@-r15')
+    b = []
+    for k in range(4):
+        f = 4 * (k % 3); slot = (3 - k) * 16
+        b += ['fmov @%s+,dr%d ;T' % (BLK, f), 'fmov @%s+,dr%d ;T' % (BLK, f + 2), 'ftrv xmtrx,fv%d' % f,
+              'fadd fr12,fr%d' % f, 'fadd fr12,fr%d' % (f + 1), 'fadd fr14,fr%d' % (f + 2), 'fadd fr14,fr%d' % (f + 3),
+              'fmov dr%d,@-%s ;res%d' % (f + 2, FS, slot), 'fmov dr%d,@-%s ;res%d' % (f, FS, slot)]
+        b += four('AB'[k & 1], slot, (0, 1, 2, 3), add, '@' + DST, '.LS%d_%d' % (uid, k)) + ['add %s,%s' % (ST, DST)]
+    b += ['add #64,' + FS, 'dt ' + CNT]
+    loop('sweep4 add=%d' % add, b, [('.LS%d_%d' % (uid, k), 'AB'[k & 1]) for k in range(4)], 2, add)
+    code(['mov.l @r15+,r2 ;s', 'mov.l @r15+,r0 ;s', 'add #-64,' + BLK, 'add #-64,' + BLK, 'mov %s,r3' % ST, 'shll2 r3', 'shll r3', 'sub r3,' + DST, 'add #4,' + DST, 'tst r0,r0'])
+    E('    bf 7f', '    bra 7b', '    mov #1,r0', '7:')
 
 def sweep8(add):
     """T even columns at blk (r4), odd ones 128 behind; matrices even, odd at r2"""
@@ -83,15 +82,15 @@ def sweep8(add):
         n = '.LS%d_%d' % (uid, k)
         b += four8('A', slot, (0, 1, 2, 3), add, '@' + DST, n) + four8('B', slot + 16, (3, 2, 1, 0), add, '@(4,%s)' % DST, n + 'r') + ['add %s,%s' % (ST, DST)]
     b += ['add #64,' + FS, 'dt ' + CNT]
-    loop('sweep8 odd add=%d' % add, b, [('.LS%d_%d%s' % (uid, k, r), 'C' if not r else 'D') for k in range(2) for r in ('', 'r')], 2)
+    loop('sweep8 odd add=%d' % add, b, [('.LS%d_%d%s' % (uid, k, r), 'C' if not r else 'D') for k in range(2) for r in ('', 'r')], 2, add)
 
 SET['C'] = ('r0', 'r11', 'r12', 'r13'); SET['D'] = ('r2', 'r14', 'r12', 'r13')
 four8 = lambda s, *a: four('CD'['AB'.index(s)], *a)
 
-def clamp(s):
+def clamp(s, add):
     """l0, l1: two pixels each as a sum of 16-bit signed lanes (0x10000 * b + a) -> both clamped to 0..255. Keeps everything else."""
     l0, l1 = SET[s][:2]; t = [r for r in ('r0', 'r2', 'r3', 'r11') if r not in (l0, l1)][:2]; a, k = t
-    E('clamp%s:' % s, '    mov.l %s,@-r15' % a, '    mov.l %s,@-r15' % k, '    mov #0,' + k, '    not %s,%s' % (k, k), '    extu.b %s,%s' % (k, k))
+    E('clamp%s%d:' % (s, add), '    mov.l %s,@-r15' % a, '    mov.l %s,@-r15' % k, '    mov #0,' + k, '    not %s,%s' % (k, k), '    extu.b %s,%s' % (k, k))
     for i, l in enumerate((l0, l1)):
         j = 10 * i
         E('    exts.w %s,%s' % (l, a), '    sub %s,%s' % (a, l), '    cmp/hi %s,%s' % (k, a), '    bf/s %df' % (11 + j), '    shlr16 ' + l,
@@ -155,22 +154,21 @@ def pass1_full():                                                            # r
              + ([] if o else ptr(BLK, -128) + ptr('r2', -128)), 'pass 1, full, odd rows')
     code(ptr('r3', -256) + ['mov r3,' + BLK, 'mov %s,%s' % (RES, FS)] + ptr(FS, 64))
 
-def idct(name, add):
-    E('', '    .balign 32', '    .global _' + name, '_%s:' % name)
+def idct(name, add, hot):
+    E('', hot, '    .balign 32', '    .global _' + name, '_%s:' % name)
     E(*['    mov.l r%d,@-r15' % i for i in range(8, 15)], '    sts.l pr,@-r15', '    fschg')
     E('    mov #2,r0', '    shll8 r0', '    mov %s,%s' % (BLK, RES), '    add r0,' + RES)       # res = blk + 512
     E('    mov %s,%s' % (RES, FS), '    add #80,' + FS, '    fmov dr14,@-' + FS, '    fmov dr12,@-' + FS)   # FS = res + 64
-    E('    mov.l L_c%d,r2' % add, '    mov.w L_512%d,r0' % add, '    fldi0 fr0', '    fldi0 fr1', '    mov.l L_lo%d,%s' % (add, LO), '    not %s,%s' % (LO, HI))
-    E('    add r2,r0', '    fmov @r0+,dr12', '    fmov @r0,dr14')                                 # MA MA MB MB
-    E('    mov %s,r0' % CNT, '    tst #0x28,r0', '    bt 4f', '    tst #8,r0', '    bt 5f', '    bra 9f', '    nop')
-    E('    .balign 4', 'L_c%d: .long _m1v_idct_c' % add, 'L_lo%d: .long 0x00FF00FF' % add, 'L_512%d: .word 512' % add, '    .balign 4')
+    E('    mov %s,r2' % RES, '    add #64,r2', '    add #64,r2', '    mov r0,r3', '    fldi0 fr0', '    fldi0 fr1', '    mov.l L_lo%d,%s' % (add, LO), '    not %s,%s' % (LO, HI))
+    E('    mov r3,r0', '    add r2,r0', '    fmov @r0+,dr12', '    fmov @r0,dr14')                                 # MA MA MB MB
+    E('    mov %s,r0' % CNT, '    tst #0x28,r0', '    bf 3f', '    bra 4f', '    nop', '3:  tst #8,r0', '    mov.l L_f%d,r0' % add, '    bt 5f', '    jmp @r0', '    nop')
+    E('    .balign 4', 'L_lo%d: .long 0x00FF00FF' % add, 'L_f%d: .long .Lfull%d' % (add, add), '    .balign 4')
+    done = ['    mov %s,%s' % (RES, FS), '    add #64,' + FS, '    fmov @%s+,dr12' % FS, '    fmov @%s+,dr14' % FS, '    fschg', '    lds.l @r15+,pr'] \
+        + ['    mov.l @r15+,r%d' % i for i in range(14, 8, -1)] + ['    rts', '    mov.l @r15+,r8']
     E('5:'); pass1_c4(); E('    bra 6f', '    nop')
     E('4:'); pass1_4x4()
-    E('6:'); sweep4(add)
-    E('8:  mov %s,%s' % (RES, FS), '    add #64,' + FS, '    fmov @%s+,dr12' % FS, '    fmov @%s+,dr14' % FS, '    fschg', '    lds.l @r15+,pr')
-    E(*['    mov.l @r15+,r%d' % i for i in range(14, 8, -1)], '    rts', '    mov.l @r15+,r8')
-    E('9:'); pass1_full(); sweep8(add); E('    bra 8b', '    nop')
-
+    E('6:'); sweep4(add); E(*done); clamp('A', add); clamp('B', add)
+    E('    .text', '    .balign 32', '.Lfull%d:' % add); pass1_full(); sweep8(add); E(*done); clamp('C', add); clamp('D', add)
 
 # ---- motion compensation ----
 # void m1v_mc_{hx}{hy}{p,a}(uint8_t *dst, int ds, const uint8_t *src, int ss, int rows2, int dstep, int sstep)
@@ -261,6 +259,57 @@ def copy16():
         b += ['mov.l %s,@%s%s ;d' % (r, '(%d,' % (4 * i) if i else '', D + (')' if i else '')) for i, r in enumerate((A, B, C, U))] + ['add %s,%s' % (DS, D)]
     E('    mov.l r14,@-r15', '6:'); code(b + ['dt r3'], 'copy16 (4), 4 rows'); E('    bf 6b', '    rts', '    mov.l @r15+,r14')
 
+# ---- coefficient decoding ----
+# int32_t m1v_coefs(uint32_t *state, const uint32_t *tab, const uint32_t *qp, int m0)
+# state: bits, cnt, p, last, float blk[] (struct m1v). tab, qp: see m1v.c. Coefficients follow the one at qp; m0 != 0: that one
+# itself is given (the "1s" code at the start of an inter block). Returns the OR of the byte offsets of all coefficients, -1 = damaged.
+# The end of coefficient k (rounding, conversion, store) overlaps with the table look-up of k + 1.
+def coefs():
+    blk, tab, qp, mask, bits, cnt, p, c24, k16, c4 = 'r4 r5 r6 r7 r8 r9 r10 r11 r12 r13'.split()
+    def refill(back, t='r0', u='r14'):                                       # cnt < 0 on entry
+        return ['mov.l @r15,%s' % u, 'neg %s,%s' % (cnt, t), 'cmp/hs %s,%s' % (u, p), 'bt 8f', 'mov.w @%s+,%s' % (p, u), 'add #16,' + cnt, 'swap.b %s,%s' % (u, u),
+                'extu.w %s,%s' % (u, u), 'shld %s,%s' % (t, u), 'bra ' + back, 'or %s,%s' % (u, bits),
+                '8: cmp/eq %s,%s' % (u, p), 'bf 9f', 'mov.b @%s,%s' % (p, u), 'extu.b %s,%s' % (u, u), 'shll8 ' + u, 'shld %s,%s' % (t, u), 'or %s,%s' % (u, bits),
+                '9: add #2,' + p, 'bra ' + back, 'add #16,' + cnt]
+    X = lambda l: E(*[('    ' if not re.match(r'[.\w]+:', x) else '') + x.partition(' ;')[0] for x in l])
+    E('', '    .balign 32', '    .global _m1v_coefs', '_m1v_coefs:')
+    X(['mov.l r%d,@-r15' % i for i in range(8, 15)])
+    X(['mov.l @r4+,' + bits, 'mov #-24,' + c24, 'mov.l @r4+,' + cnt, 'mov #-16,' + k16, 'mov.l @r4+,' + p, 'mov #-4,' + c4, 'mov.l @r4+,r0',
+       'tst r7,r7', 'mov.l r0,@-r15', 'bt/s 1f', 'mov #1,r3', 'mov.l @%s,r3' % qp, 'muls.w r3,r7', 'mov #0,' + mask, 'bra 2f', 'shlr16 r3',
+       '1:  shll8 r3', '    .balign 4'])
+    head = ['mov %s,r0' % bits, 'shld %s,r0' % c24, 'shll2 r0', 'mov.l @(r0,%s),r1 ;t' % tab]
+    tail = ['sts macl,r0', 'mov r0,r14', 'shll r14', 'subc r14,r14', 'xor %s,r14' % k16, 'add r14,r0', 'shad %s,r0' % c4, 'or #1,r0', 'lds r0,fpul']
+    tail2 = ['float fpul,fr0', 'add %s,r3' % blk, 'fmov.s fr0,@r3 ;c']       # v = m * q; ((v - 16 or + 15) >> 4) | 1
+    E('2:'); code(head + tail + ['mov r1,r2', 'shlr16 r2', 'extu.b r2,r14', 'shlr8 r2', 'tst r2,r2'], 'coefficient, part 1')
+    X(['bt/s .Lspecial', 'mov r14,r0'])
+    E('.Lgot:')                                                              # r0 bits to drop, r1 signed multiplier (low half), r2 (run + 1) * 4
+    b = sched(tail2 + ['shld r0,' + bits, 'sub r0,' + cnt, 'cmp/pz ' + cnt, 'bf .Lrefill ;out r0 r14 %s %s %s' % (bits, cnt, p),
+               'add r2,' + qp, 'mov.l @%s,r3 ;q' % qp, 'cmp/pz r3', 'bf .Lbad', 'muls.w r3,r1', 'shlr16 r3', 'or r3,' + mask], 'coefficient, part 2')
+    for x in b:
+        X([x])
+        if 'refill' in x: E('.Lrefilled:')
+    X(['bra 2b', 'nop'])
+    E('.Lrefill:'); X(refill('.Lrefilled'))
+    X(['.Lbad:', 'bra .Lout', 'mov #-1,' + mask])
+    # r0: kind (1 end of block, 2 eight-bit code without its sign, 3 escape, 0 longer code), r1: table entry
+    X(['.Lspecial:', 'cmp/eq #1,r0', 'bf 1f'] + tail2 + ['add #-2,' + cnt, 'cmp/pz ' + cnt, 'bt/s .Lout', 'shll2 ' + bits] + refill('.Lout'))
+    X(['.Lout:', 'add #-4,r4', 'mov.l %s,@-r4' % p, 'mov.l %s,@-r4' % cnt, 'mov.l %s,@-r4' % bits, 'add #4,r15', 'mov %s,r0' % mask]
+      + ['mov.l @r15+,r%d' % i for i in range(14, 8, -1)] + ['rts', 'mov.l @r15+,r8'])
+    X(['1:', 'cmp/eq #2,r0', 'bf 1f',                                        # multiplier in the low byte, (run + 1) * 4 above
+       'mov r1,r2', 'shlr8 r2', 'extu.b r2,r2', 'extu.b r1,r1', 'mov %s,r0' % bits, 'shll8 r0', 'shll r0', 'bf/s .Lgot', 'mov #9,r0', 'bra .Lgot', 'neg r1,r1'])
+    X(['1:', 'cmp/eq #3,r0', 'bt 5f',
+       # longer codes: the length is dropped here, the sign (which may be the 17th bit) goes the normal way
+       'mov r4,r0', 'add #-20,r0', 'mov.l @r0,r2', 'mov %s,r0' % bits, 'shlr16 r0', 'shll r0', 'mov.w @(r0,r2),r2', 'extu.w r2,r2', 'mov r2,r0', 'and #31,r0', 'tst r0,r0', 'bt .Lbad',
+       'shld r0,' + bits, 'sub r0,' + cnt, 'cmp/pz ' + cnt, 'bt 3f'] + refill('3f', 'r0', 'r14') + ['3:', 'mov r2,r0', 'shlr2 r0', 'shlr r0', 'and #0x7C,r0',
+       'mov r2,r14', 'shlr8 r14', 'shlr2 r14', 'shll r14', 'extu.w r1,r1', 'or r14,r1', 'mov r0,r2', 'add #4,r2',
+       'cmp/pz ' + bits, 'bt/s .Lgot1', 'mov #1,r0', 'neg r1,r1', '.Lgot1:', 'bra .Lgot', 'nop'])
+    # escape: 6 bits, run 6, level 8 or 16
+    X(['5:', 'mov %s,r2' % bits, 'mov #-18,r0', 'shld r0,r2', 'mov r2,r0', 'and #0xFC,r0', 'mov r0,r2', 'add #4,r2',
+       'mov #12,r0', 'shld r0,' + bits, 'sub r0,' + cnt, 'cmp/pz ' + cnt, 'bt 3f'] + refill('3f') + ['3:', 'mov %s,r14' % bits, 'mov #-24,r0', 'shad r0,r14',
+       'mov r14,r0', 'tst #0x7F,r0', 'bf/s 4f', 'mov #8,r0',
+       'mov %s,r0' % bits, 'shlr16 r0', 'extu.b r0,r0', 'tst r14,r14', 'bt/s 6f', 'mov r0,r14', 'mov #1,r0', 'shll8 r0', 'sub r0,r14', '6:', 'mov #16,r0',
+       '4:', 'tst r14,r14', 'bt .Lbad2', 'shll r14', 'bf/s 7f', 'extu.w r1,r1', 'neg r1,r1', '7:', 'bra .Lgot', 'add r14,r1', '.Lbad2:', 'bra .Lbad', 'nop'])
+
 HEAD = """! GENERATED by m1v_sh4.py - do not edit. Motion compensation and IDCT for the SH-4.
 ! void m1v_mc_{hx}{hy}{p,a}(dst, ds, src, ss, rows2, dstep, sstep), void m1v_copy16(dst, ds, src, ss): see m1v_sh4.py
 ! void m1v_idct_add(float *blk, uint8_t *dst, int stride, uint32_t mask)     dst = clamp(dst + idct(blk)), blk = 0
@@ -268,11 +317,26 @@ HEAD = """! GENERATED by m1v_sh4.py - do not edit. Motion compensation and IDCT 
 ! The same operations in the same order as the C version in m1v_idct.h, which explains tables and rounding. ftrv = 4x4 matrix
 ! (back bank) * vector in 4 cycles. Behind blk: +256 T (8 x 8 floats, after the first pass), +512 rounded residuals, +576 saved
 ! registers. Cases: all frequencies < 4 (60 % of the blocks), horizontal ones < 4 (13 %), any."""
-E(*HEAD.split('\n'), '    .little', '    .text')
-copy16()
+E(*HEAD.split('\n'), '    .little', '    .section .sub9.m1v,"ax"')
+def yuv_send():
+    """void yuv_send_sh4(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int ystride, int cstride, int n, uint32_t *sq)
+    n macroblocks (U, V, 4 x Y, 8 x 8 bytes each) to the YUV converter through the store queues; sources 8-byte aligned"""
+    E('', '    .balign 32', '    .global _yuv_send_sh4', '_yuv_send_sh4:', '    mov.l r8,@-r15', '    mov.l r9,@-r15', '    mov.l r10,@-r15', '    sts.l pr,@-r15')
+    E('    mov.l @(16,r15),r9', '    mov.l @(20,r15),r10', '    mov.l @(24,r15),r0', '    fschg', '    add #32,r0', '    mov r7,r8', '    shll2 r8', '    shll r8')
+    E('1:  mov r9,r2', '    bsr 5f', '    mov r5,r3', '    bsr 5f', '    mov r6,r3', '    mov r7,r2', '    bsr 5f', '    mov r4,r3', '    add #8,r4', '    bsr 5f', '    mov r4,r3',
+      '    add r8,r4', '    add #-8,r4', '    bsr 5f', '    mov r4,r3', '    add #8,r4', '    bsr 5f', '    mov r4,r3', '    sub r8,r4',
+      '    add #8,r5', '    add #8,r6', '    dt r10', '    bf/s 1b', '    add #8,r4', '    fschg', '    lds.l @r15+,pr', '    mov.l @r15+,r10', '    mov.l @r15+,r9', '    rts', '    mov.l @r15+,r8')
+    b = []                                                                   # 8 x 8 bytes at r3, stride r2 -> two store queues; r0 = queue + 32
+    for h in range(2):
+        for i in range(4): b += ['fmov @r3,dr%d ;s' % (2 * i), 'add r2,r3']
+        for i in (3, 2, 1, 0): b += ['fmov dr%d,@-r0 ;q' % (2 * i)]
+        b += ['pref @r0 ;q', 'add #64,r0']
+    E('    .balign 4', '5:'); c = sched(b, 'yuv block')
+    E(*['    ' + x for x in c[:-1]], '    rts', '    ' + c[-1])
+
+SUB = '    .section .sub9.m1v,"ax"'
+coefs(); copy16(); yuv_send()
 for bi in range(2):
     for m in range(4): mc(m & 1, m >> 1, bi)
-idct('m1v_idct_add', 1)
-clamp('A'); clamp('B'); clamp('C'); clamp('D')                               # in the middle: bsr reaches 4 KB
-idct('m1v_idct_put', 0)
+idct('m1v_idct_add', 1, SUB); idct('m1v_idct_put', 0, '    .text')
 open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'm1v_sh4.S'), 'w').write('\n'.join(out) + '\n')

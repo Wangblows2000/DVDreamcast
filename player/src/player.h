@@ -111,6 +111,6 @@ typedef struct { uint8_t tv169, display, pad[2]; } save_set;                    
 extern save_set S;
 void save_load(void);
 const save_pos *save_find(uint32_t project_id);
-void save_put(const save_pos *p);                          /* ms = 0 removes the entry */
+void save_put(const save_pos *p);                          /* ms = 0 removes the entry if it is of the same title */
 bool save_write(void);                                     /* only writes when something changed; false: no VMU/failed */
 #endif

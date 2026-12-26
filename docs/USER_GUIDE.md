@@ -135,7 +135,7 @@ The player saves your position, the audio and subtitle track, and the TV shape a
 title, leave with the five-button combination, open the lid, or must change discs. If you just switch the console off during
 playback, the position is not saved. Pause or press B first.** Writing takes about a second.
 
-If nothing could be saved, the player says "Position not saved". Then there is no memory card, or not enough free space on it.
+If nothing could be saved, the player says "Not saved: no free memory card". Then there is no memory card, or not enough free space on it.
 
 In the first 10 seconds of a title nothing is saved. In the last 15 seconds the title counts as watched and its position
 is removed. Watching an extra does not change the

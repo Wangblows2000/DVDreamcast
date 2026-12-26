@@ -36,6 +36,29 @@ def pics(name, least=1000):                            # the named pictures are 
         from PIL import Image
         for x in name.split(): a = np.asarray(Image.open(f'{run}/{x}.png').convert('L')); assert (a > 60).sum() > least, x
     return f
+def yellow(run, name):                                 # subtitle pixels of mkdisc.py on a picture
+    from PIL import Image
+    a = np.asarray(Image.open(f'{run}/{name}.png').convert('RGB')).astype(int); return int(((a[..., 0] > 200) & (a[..., 1] > 190) & (a[..., 2] < 170) & (a[..., 2] > 80)).sum())
+def subs_seen(on, off):                                # named pictures with and without a subtitle
+    def f(run, log):
+        n = {x: yellow(run, x) for x in (on + ' ' + off).split()}; print('subtitle pixels', n)
+        assert all(n[x] > 200 for x in on.split()) and all(n[x] < 50 for x in off.split()), n
+    return f
+def subs_time(run, log):                               # the events last from 500 to 2000 ms of every 2 s (mkdisc.subs_for)
+    ev = [(k, int(s), int(t)) for k, s, t in re.findall(r'sub (show|hide) (\d+) at (\d+)', log.rsplit('sub 1 de', 1)[1])]
+    late = [t - s if k == 'show' else t - s - 1500 for k, s, t in ev]; print('subtitle changes after their time, ms (player clock):', late)
+    assert len(ev) >= 3 and all(s % 2000 == 500 for _, s, _ in ev), ev
+    assert all(-1 <= x <= 40 for x in late[1:]), late         # [0]: may have been switched on in the middle
+    names = sorted(n for n in os.listdir(run) if re.fullmatch(r'z\d{4}\.png', n)); on = [yellow(run, n[:-4]) > 200 for n in names]     # one per field
+    from PIL import Image
+    im = [Image.open(f'{run}/{n}').convert('L') for n in names]; lit = [i.getpixel((i.width // 2, i.height // 2 - 40)) > 190 for i in im]
+    edge = lambda v, up: [i for i in range(1, len(v)) if v[i] != v[i - 1] and v[i] == up]
+    fl, up, dn = edge(lit, True), edge(on, True), edge(on, False); print('fields: flashes', fl, 'subtitle on', up, 'off', dn)
+    assert up and dn and fl and all(min(abs(u - f - 30) for f in fl) <= 3 for u in up if u > fl[0]) and all(min(abs(d - f) for f in fl) <= 3 for d in dn if d >= fl[0] - 3)
+def round_(run, log):                                  # 50 Hz: a circle of the source is 11/12 as wide as high in the 640x480 picture
+    from PIL import Image
+    a = np.asarray(Image.open(run + '/film.png').convert('RGB')).astype(int); m = (a[..., 1] > a[..., 0] + 50) & (a[..., 1] > a[..., 2] + 30); y, x = np.nonzero(m)
+    r = np.ptp(x) / np.ptp(y); print('circle %d x %d = %.3f' % (np.ptp(x), np.ptp(y), r)); assert abs(r - 11 / 12) < .02, r
 PAL = dict(opts=['reicast_region=Europe', 'reicast_broadcast=PAL', 'reicast_cable_type=TV (Composite)'])
 CASES = {
     # name: (disc variant, steps, serial patterns that must appear in this order, checks, options)
@@ -49,7 +72,9 @@ CASES = {
     'big': ('big', START + 'F 100;' + flds(220) + 'S 900 s stats', ['chapter 0'], [sync]),
     'vga': ('main', START + 'F 60;P a', ['chapter 0'], [], dict(opts=['reicast_cable_type=VGA'])),
     'tracks': ('main', START + 'F 150;' + 'press X;F 47;' * 9 + 'press Y;F 60;P s1;press Y;F 60;P s2;press Y;F 60;P s3', ['audio 1 de', 'audio 2 en', 'audio 0 en', 'sub 0 en', 'sub 1 de', 'sub off'], [beep_grid]),
-    'forced': ('main', START + 'F 40;press X;S 60 s audio 1;F 20;P forced', ['audio 1 de'], []),
+    'subs': ('main', START + 'press X;press Y;press Y;S 400 s sub show 2500;F 20;P on;press Y;F 4;P off;press Y;press Y;S 400 s sub hide;' + flds(290), ['sub 1 de', 'sub show 2500', 'sub off', 'sub hide 2500', 'sub 1 de', 'sub show 4500'], [subs_seen('on', 'off'), subs_time], dict(test=1)),
+    'pal': ('main', START + 'F 100;press Y;F 60;P film;press UP;press A;F 20;P list;press B;press B;press B;S 300 s stop;F 30;P stopped;press X;S 300 s node 1;F 60;P menu', ['display 50 Hz', 'stop', 'node 1 menu 0'], [round_], PAL),
+    'forced': ('main', START + 'F 40;press X;S 60 s audio 1;S 300 s sub show 500;F 5;P forced;S 300 s sub hide 500;F 80;P none', ['audio 1 de', 'sub show 500'], [subs_seen('forced', 'none')], dict(test=1)),
     'pause': ('main', START + 'F 130;press A;F 30;P p1;F 200;P p2;press A;F 30;' + flds(150), ['pause', 'resume'], [sync]),
     'chapters': ('main', START + 'F 60;press RIGHT;S 200 s chapter 1;F 30;P c1;press RIGHT;S 200 s chapter 2;F 220;press LEFT;S 200 s seek 16000;F 60;press LEFT;S 200 s chapter 1;press A;F 20;press RIGHT;F 60;P paused;press A;S 200 s chapter 2',
                  ['seek 8000', 'chapter 1', 'seek 16000', 'chapter 2', 'seek 16000', 'seek 8000', 'chapter 1', 'pause', 'seek 16000', 'resume', 'chapter 2'], []),
@@ -63,6 +88,7 @@ CASES = {
     'goto': ('main', START + 'F 30;press UP;press RIGHT;press RIGHT;press RIGHT;press A;press RIGHT;press RIGHT;press UP;press UP;F 6;P goto;press A;S 200 s seek 2;F 60;P at', ['seek 2'], []),
     'repeat': ('main', START + 'F 30;press RIGHT;S 200 s chapter 1;press UP;' + 'press RIGHT;' * 4 + 'press A;press DOWN;press A;press B;S 900 s seek 8000', ['seek 8000', 'chapter 1', 'repeat 1', 'seek 8000'], []),
     'stop': ('main', START + 'F 800;press B;S 200 s save;F 30;P stopped;press A;S 200 s audio 0;F 60;P resumed;press B;S 300 s save;F 20;press B;F 20;P list;press DOWN;press A;S 200 s node -1;F 60;P two', ['stop 1', 'save ok', 'audio', 'stop', 'title list', 'node -1 play title 1'], []),
+    'nocard': ('main', START + 'F 800;press B;S 200 s save none;F 10;P told;press X;S 200 s node 1;F 60;P menu', ['stop 1', 'save none', 'node 1 menu 0'], [], dict(opts=['reicast_device_port1_slot1=None', 'reicast_device_port1_slot2=None'])),
     'resumemenu': ('main', START + 'F 300;press UP;press RIGHT;press RIGHT;press RIGHT;press RIGHT;press RIGHT;press RIGHT;press RIGHT;press A;S 200 s node 1;F 100;press UP;press A;S 200 s node 5;F 30;press UP;press A;S 200 s node 8;F 60;press A;S 200 s node 9 resume;F 60;P res', ['node 9 resume title 0', 'chapter 0'], []),
     'menuearly': ('main', START + 'press UP;' + 'press RIGHT;' * 7 + 'press A;S 100 s node 1;F 90;P menu;press UP;press A;S 200 s node 5;F 30;press UP;S 200 s node 8;F 60;press A;S 200 s node 9 resume;F 60;P res;' + flds(120), ['node 1 menu 0', 'node 9 resume title 0', 'chapter 0'], [pics('menu res'), sync]),
     'nomenus': ('nomenus', 'S 900 s title list;F 30;P list;press A;S 200 s chapter 0;F 60;P play;press RT;press RT;press RT;press RT;S 400 s end;S 100 s title list', ['title list', 'node -1 play title 0', 'end', 'title list'], []),
@@ -82,6 +108,8 @@ CASES = {
 VMU = {'vmu': 0, 'exit': 0}
 
 def run(name, variant, steps, want, checks, kw=None, player=None, system=None):
+    kw = dict(kw or {})
+    if kw.pop('test', 0): player = Path(os.environ.get('PLAYER_TEST', HERE.parent / 'build/test/player.elf')).with_suffix('.bin')
     player = player or os.environ.get('PLAYER') or HERE.parent / 'build/player.bin'; disc = OUT / 'discs'; img = mkdisc.build(disc, player, variant); r = OUT / name
     h = emu.run(str(img), str(r), [s for s in (steps + ';X').split(';') if s.strip()], system=system, wall=int(os.environ.get('WALL', 170)), **(kw or {}))
     log = (r / 'serial.txt').read_text(errors='replace'); pos = 0; bad = []
@@ -102,7 +130,12 @@ def vmu():
     s = OUT / 'vmu_system'; __import__('shutil').rmtree(s, ignore_errors=True); s.mkdir(parents=True)
     a = run('vmu1', 'main', START + 'F 100;press X;F 800;press B;S 200 s save;F 10', ['save ok'], [], system=str(s))
     b = run('vmu2', 'main', 'S 900 s ask;F 20;P ask;press A;S 200 s chapter;F 40;P resumed', ['ask Welcome', 'audio 1 de', 'chapter 1'], [], system=str(s))
-    return a & b & run('vmu3', 'main', 'S 900 s ask;press DOWN;press A;S 200 s node 0;F 10', ['ask Welcome', 'node 0 menu'], [], system=str(s))
+    # an extra that is played to its end, then one that is stopped, leave the position in the film alone
+    c = run('vmu3', 'main', 'S 900 s ask;press DOWN;press A;S 200 s node 0;S 400 s node 1;F 100;press DOWN;press DOWN;press A;S 200 s node 4 play title 1;S 900 s end;S 300 s node 1;F 100;press A;S 200 s node 4;F 200;press B;S 200 s stop;F 60;P extra;press X;S 200 s node 1;F 60',
+            ['ask Welcome', 'node 0 menu', 'node 4 play title 1', 'end', 'node 1 menu', 'node 4 play title 1', 'stop', 'node 1 menu'], [], system=str(s))
+    # position written by the disc menu button and by a pause
+    d = run('vmu4', 'main', 'S 900 s ask;F 20;P ask;press A;S 200 s audio 1 de;S 200 s chapter 1;F 200;press A;S 400 s save ok;F 20;press A;F 100;press UP;press LEFT;press LEFT;press LEFT;press LEFT;press A;S 200 s node;S 400 s save ok;F 30', ['ask Welcome', 'chapter 1', 'pause', 'save ok', 'node', 'save ok'], [], system=str(s))
+    return a & b & c & d
 def exit_():
     return run('exit', 'main', START + 'F 60;B %x 0 0 0 0;F 10;B 0 0 0 0 0;F 60' % (1 | 2 | 8 | 0x100 | 0x200), ['exit'], [])
 def swap():
