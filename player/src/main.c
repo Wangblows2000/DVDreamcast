@@ -29,7 +29,7 @@ static struct { int node, menu, btn; bool on, shown; uint64_t t0, act_until; int
 /* =============================================== input =============================================== */
 #define B_LT 0x10000
 #define B_RT 0x20000
-static struct { uint32_t held, down, rep; uint64_t next; } pad;
+static struct { uint32_t held, down, rep, eat; uint64_t next; } pad;     /* eat: pressed for the panel or a dialog, ignored until released */
 #define DPAD (CONT_DPAD_UP | CONT_DPAD_DOWN | CONT_DPAD_LEFT | CONT_DPAD_RIGHT)
 
 static void position(pos_t_ *p);
@@ -57,7 +57,7 @@ static void input_poll(void) {
     pad.down = b & ~pad.held; pad.rep = pad.down;
     if (pad.down & DPAD) pad.next = t + 400;
     else if ((b & DPAD) && t >= pad.next) { pad.rep |= b & DPAD; pad.next = t + 90; }
-    pad.held = b;
+    pad.held = b; pad.eat &= b; pad.rep &= ~pad.eat | pad.down;
     if (pad.down) need_draw = true;
     if ((b & CONT_RESET_BUTTONS) == CONT_RESET_BUTTONS) to_bios();
 }
@@ -118,7 +118,7 @@ static int ask(const char *title, const char *text, const char *const *opts, int
         if (disc_lost()) r = -1;
         render();
     }
-    screen_fn = NULL; need_draw = true; pad.down = pad.rep = 0;
+    screen_fn = NULL; need_draw = true; pad.down = pad.rep = 0; pad.eat = pad.held;
     return r;
 }
 static void message_now(const char *title, const char *text) {          /* shown while the main thread is busy */
@@ -295,8 +295,8 @@ static void menu_tick(void) {
     }
     if (!U.shown && (st != E_RUN || eng_ms() >= (int)m->button_start_ms)) { U.shown = true; need_draw = true; }
     if (U.act_until) { if (t >= U.act_until) { int to = U.act; U.act_until = 0; menu_push(U.node); go(to); } return; }
+    if (over) return;                                                   /* with the panel open the menu waits, also with going on by itself */
     if (m->hold_ms ? t - U.t0 >= m->hold_ms : (st == E_ENDED || st == E_IDLE) && (m->flags & DCM_MENU_END_NEXT)) { follow(M.node[U.node].next); return; }
-    if (over) return;
     if (pad.down & CONT_START) { over = O_BAR; page = P_TITLES; return; }
     if ((pad.down & CONT_B) && nhist) { int k = hist[--nhist]; if (k == U.node && nhist) k = hist[--nhist]; if (k != U.node) { go(k); return; } }
     if (!U.shown || !m->button_count) return;
@@ -480,17 +480,19 @@ static bool p_off(int p) {
     bool pl = mode == A_PLAY;
     switch (p) {
     case P_CHAPTERS: case P_TIME: case P_REPEAT: case P_STOP: return !pl;
-    case P_AUDIO: return !pl || !T()->audio_count;
+    case P_AUDIO: return !pl && mode != A_MENU;
     case P_SUBS: return !pl || !T()->sub_count;
     case P_MENU: return !pl || menu_node(P.node) < 0;
     default: return false;
     }
 }
+static int tracks(void) { return mode == A_PLAY ? T()->audio_count : 0; }          /* the row after them is the volume */
+static int volume(void) { return 100 + S.volume * 10; }
 static int p_count(void) {
     switch (page) {
     case P_TITLES: return M.h->titles.count;
     case P_CHAPTERS: return chapters();
-    case P_AUDIO: return T()->audio_count;
+    case P_AUDIO: return tracks() + 1;
     case P_SUBS: return T()->sub_count + 1;
     case P_SHAPE: return 2;
     default: return 3;
@@ -514,6 +516,7 @@ static void p_row(int i, row *r) {
         if (*n) snprintf(r->text, sizeof r->text, "%s", n); else snprintf(r->text, sizeof r->text, "Chapter %d", i + 1);
         snprintf(r->right, sizeof r->right, "%s", ui_time(i ? ch_ms(i) : 0)); r->mark = i == ch_at(eng_ms()); break; }
     case P_AUDIO:
+        if (i >= tracks()) { strcpy(r->text, "Volume"); snprintf(r->right, sizeof r->right, "%d%%", volume()); r->icon = IC_AUDIO; r->level = volume(); break; }
         t = &M.audio[T()->first_audio + i]; snprintf(r->text, sizeof r->text, "%s", tname(t));
         snprintf(r->right, sizeof r->right, "%s", t->channels == 1 ? "Mono" : "Stereo"); r->mark = i == P.audio; break;
     case P_SUBS:
@@ -529,7 +532,9 @@ static const char *p_value(int p) {
     switch (p) {
     case P_TITLES: return P.title >= 0 ? mstr(T()->name_str) : "";
     case P_CHAPTERS: if (mode != A_PLAY) return ""; snprintf(b, sizeof b, "%d of %d", ch_at(eng_ms()) + 1, chapters()); return b;
-    case P_AUDIO: return mode == A_PLAY && P.audio >= 0 ? tname(&M.audio[T()->first_audio + P.audio]) : "";
+    case P_AUDIO:
+        if (mode == A_PLAY && P.audio >= 0 && !S.volume) return tname(&M.audio[T()->first_audio + P.audio]);
+        snprintf(b, sizeof b, "%s%svolume %d%%", mode == A_PLAY && P.audio >= 0 ? tname(&M.audio[T()->first_audio + P.audio]) : "", mode == A_PLAY && P.audio >= 0 ? ", " : "", volume()); return b;
     case P_SUBS: return mode != A_PLAY ? "" : P.sub < 0 ? "Off" : tname(&M.sub[T()->first_sub + P.sub]);
     case P_TIME: return mode == A_PLAY ? ui_time(eng_ms()) : "";
     case P_REPEAT: return rep_name[repeat_mode];
@@ -554,7 +559,7 @@ static void p_choose(void) {
     switch (page) {
     case P_TITLES: over = O_NONE; if (P.title >= 0) { position(&resume); remember(&resume); } play_title(sel, 0, NO); break;
     case P_CHAPTERS: over = O_NONE; set_chapter(sel, 0); break;
-    case P_AUDIO: if (sel != P.audio) set_audio(sel); break;
+    case P_AUDIO: if (sel >= tracks()) over = O_BAR; else if (sel != P.audio) set_audio(sel); break;
     case P_SUBS: if (sel - 1 != P.sub) set_sub(sel - 1); break;
     case P_REPEAT: repeat_mode = sel; P.chapter = ch_at(eng_ms()); logf_("repeat %d", sel); over = O_BAR; break;
     case P_SHAPE: S.tv169 = sel; logf_("shape %s", sel ? "16:9" : "4:3"); over = O_BAR; break;
@@ -581,6 +586,12 @@ static bool panel_tick(void) {                                          /* true:
         }
     } else if (over == O_LIST) {
         int n = p_count();
+        if (sel >= n) sel = n - 1;                                      /* another title began meanwhile */
+        if (page == P_AUDIO && sel == tracks() && (pad.rep & (CONT_DPAD_LEFT | CONT_DPAD_RIGHT))) {
+            int v = CLAMP(S.volume + (pad.rep & CONT_DPAD_RIGHT ? 1 : -1), -10, 5);
+            if (v != S.volume) { S.volume = v; eng_volume(volume()); logf_("volume %d", volume()); }
+            return true;
+        }
         if (pad.rep & CONT_DPAD_UP) sel = sel ? sel - 1 : n - 1;
         if (pad.rep & CONT_DPAD_DOWN) sel = sel + 1 < n ? sel + 1 : 0;
         if (pad.rep & CONT_DPAD_LEFT) sel = sel > ROWS ? sel - ROWS : 0;
@@ -704,7 +715,7 @@ int main(void) {
     log_init(); U.menu = U.node = NO;
     gfx_init(false); eng_init();
     message_now("DVDreamcast", "Reading the disc...");
-    cdrom_init(); save_load(); budget();
+    cdrom_init(); save_load(); eng_volume(volume()); budget();
     boot();
     for (;;) {
         frame();
@@ -712,7 +723,7 @@ int main(void) {
         else if (restart) boot();
         else if (eng_state() == E_ERROR) playback_error();
         else {
-            if (panel_tick()) pad.down = pad.rep = 0;
+            if (panel_tick()) { pad.down = pad.rep = 0; if (!over) pad.eat = pad.held; }      /* a key still held must not move the disc menu */
             if (mode == A_PLAY) play_tick();
             else if (mode == A_MENU) menu_tick();
             else if (mode == A_STOP) {

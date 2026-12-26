@@ -672,10 +672,13 @@ void eng_scan(int speed) {
     }
     scan_speed = speed;
 }
-void eng_set_audio(int i) {
-    if (i == audio) return;
-    audio = i;
+static void rewrite_sound(void) {
     if (state == E_RUN) { aud_rewind(aud_pos() + rate / 32); pump(clk, 8); }     /* old sound for 30 ms, then cross-fade */
     else if (state == E_PREROLL) pre_init = false;
 }
+void eng_set_audio(int i) {
+    if (i == audio) return;
+    audio = i; rewrite_sound();
+}
+void eng_volume(int percent) { aud_gain(percent); rewrite_sound(); }
 void eng_set_sub(int i) { sub = i; dirty = true; }

@@ -33,6 +33,7 @@ void save_load(void) {
     }
     memcpy(disk, &D, sizeof D); S = D.set;
     if (S.display > 2) S.display = 0;
+    S.volume = CLAMP(S.volume, -10, 5);
 }
 const save_pos *save_find(uint32_t id) { for (int i = 0; i < NPOS; i++) if (D.pos[i].ms && D.pos[i].project_id == id) return &D.pos[i]; return NULL; }
 void save_put(const save_pos *p) {

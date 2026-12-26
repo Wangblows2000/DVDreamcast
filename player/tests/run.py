@@ -60,7 +60,19 @@ def round_(run, log):                                  # 50 Hz: a circle of the 
     a = np.asarray(Image.open(run + '/film.png').convert('RGB')).astype(int); m = (a[..., 1] > a[..., 0] + 50) & (a[..., 1] > a[..., 2] + 30); y, x = np.nonzero(m)
     r = np.ptp(x) / np.ptp(y); print('circle %d x %d = %.3f' % (np.ptp(x), np.ptp(y), r)); assert abs(r - 11 / 12) < .02, r
 PAL = dict(opts=['reicast_region=Europe', 'reicast_broadcast=PAL', 'reicast_cable_type=TV (Composite)'])
+def loudness(run, log):
+    """tone of the menu at 100 %, 150 % and 0 %, in this order"""
+    import wave
+    w = wave.open(run + '/audio.wav'); hz = w.getframerate(); a = np.frombuffer(w.readframes(w.getnframes()), '<i2').reshape(-1, 2)[:, 0].astype(float)
+    n = hz // 4; e = np.array([np.sqrt((a[i:i + n] ** 2).mean()) for i in range(0, len(a) - n, n)]); on = np.nonzero(e > 200)[0]
+    base = np.median(e[on[0] + 1:on[0] + 5]); top = e.max(); end = e[-3:].max()
+    print('loudness', round(base), round(top), round(end), 'ratio', round(top / base, 3))
+    assert 1.45 < top / base < 1.55 and end < 5, 'wrong levels'
 CASES = {
+    'volume': ('main', 'S 900 s node 1;F 120;press START;press RIGHT;press RIGHT;press A;' + 'press RIGHT;F 8;' * 6 + 'F 90;P loud;' + 'press LEFT;F 8;' * 16 + 'F 90', ['volume 110', 'volume 150', 'volume 140', 'volume 0'], [loudness]),
+    'menuwait': ('main', 'S 900 s node 1;F 120;press DOWN;press DOWN;press DOWN;press A;S 200 s node 5;F 60;press UP;S 300 s node 8;F 20;press START;press RIGHT;press RIGHT;press A;F 400;press RIGHT;F 10;press B;press B;S 300 s node 1', ['node 8 menu 3', 'volume 110', 'node 1 menu 0'], []),
+    'menukeys': ('main', 'S 900 s node 1;F 120;press START;F 10;B 20 0 0 0 0;F 90;B 0 0 0 0 0;F 10;P same;press DOWN;F 10;press START;F 10;press LEFT;press DOWN;F 10;press A;S 200 s button', ['button 1'], []),
+
     # name: (disc variant, steps, serial patterns that must appear in this order, checks, options)
     'menu': ('main', 'S 900 s node 1;F 120;P m1;press DOWN;press DOWN;press DOWN;F 5;P m2;press A;S 200 s node 5;F 60;P setup;press A;S 200 s node 6;F 40;press DOWN;press A;S 200 s node 7;F 40;P setup2;'
              'press UP;press UP;S 300 s node 8;F 60;P black;S 400 s node 1;F 120;press B;S 200 s node 7;F 60;P back;press DOWN;press A;S 300 s node 1;F 120;press UP;press A;S 300 s play title;F 60;P wide',

@@ -14,6 +14,9 @@ static uint32_t ram[2];
 static int64_t base, wpos, fade_at, xfade_at, last;
 static int rate;
 static bool run;
+static int gain = 256;                                 /* 8.8 */
+void aud_gain(int percent) { gain = percent * 256 / 100; }
+static inline int amp(int v) { v = v * gain >> 8; return CLAMP(v, -32768, 32767); }
 
 void aud_init(void) {
     snd_init();
@@ -41,14 +44,16 @@ void aud_put(const int16_t *l, const int16_t *r, int n) {
     for (int c = 0; c < 2; c++) {
         const int16_t *p = src[c]; int i = (s - base) & MASK, k = 0;
         for (; k < n && (s + k < fade_at + FADE || (xfade_at >= 0 && s + k < xfade_at + FADE)); k++, i = (i + 1) & MASK) {
-            int v = p ? p[k] : 0;
+            int v = p ? amp(p[k]) : 0;
             if (s + k < fade_at + FADE) v = v * (int)(s + k - fade_at) / FADE;
             if (xfade_at >= 0 && s + k < xfade_at + FADE) { int a = s + k - xfade_at; v = (sh[c][i] * (FADE - a) + v * a) / FADE; }
             sh[c][i] = v;
         }
         while (k < n) {
             int m = n - k; if (m > AUD_RING - i) m = AUD_RING - i;
-            if (p) memcpy(sh[c] + i, p + k, m * 2); else memset(sh[c] + i, 0, m * 2);
+            if (!p) memset(sh[c] + i, 0, m * 2);
+            else if (gain == 256) memcpy(sh[c] + i, p + k, m * 2);
+            else for (int j = 0; j < m; j++) sh[c][i + j] = amp(p[k + j]);
             k += m; i = (i + m) & MASK;
         }
     }

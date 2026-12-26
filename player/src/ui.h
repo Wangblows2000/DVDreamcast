@@ -12,8 +12,8 @@
 #define C_BTN_B  0xFF2F73D0
 #define C_BTN_X  0xFFE0A800
 #define C_BTN_Y  0xFF2FA850
-#define ROWS 6                                             /* visible lines of a list */
-typedef struct { char text[96], right[24]; int icon; bool mark, off; } row;
+#define ROWS 8                                             /* visible lines of a list */
+typedef struct { char text[96], right[24]; int icon, level; bool mark, off; } row;      /* level: 0..150 draws a slider, -1 none */
 typedef void (*row_fn)(int i, row *r);
 const char *ui_time(int ms);                               /* "0:12:34", rotating static buffers */
 void ui_box(float x, float y, float w, float h);

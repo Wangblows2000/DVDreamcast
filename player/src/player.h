@@ -74,6 +74,7 @@ void    aud_init(void);
 void    aud_reset(int rate, int64_t pos);                  /* stopped, empty, next sample = pos */
 void    aud_rewind(int64_t pos);                           /* rewrite from pos (track change); cross-fades with the old data */
 void    aud_put(const int16_t *l, const int16_t *r, int n);/* NULL = silence */
+void    aud_gain(int percent);                            /* for samples written from now on; louder ones are clipped */
 int64_t aud_end(void);                                     /* next sample to write */
 void    aud_start(void);
 int64_t aud_pos(void);                                     /* playing sample */
@@ -101,13 +102,14 @@ void eng_pause(bool on);
 void eng_scan(int speed);                                  /* +-2..16; 0 = play from here */
 int  eng_scan_speed(void);
 void eng_set_audio(int i);
+void eng_volume(int percent);                              /* 0..150, heard at once */
 void eng_set_sub(int i);                                   /* -1 off */
 void eng_stats(void);
 rectf pic_map(int aspect, bool tv169, float x, float y, float w, float h);       /* picture space -> screen */
 
 /* ---- save.c: resume positions and settings on a VMU ---- */
 typedef struct { uint32_t project_id; uint16_t title, node; uint32_t ms, stamp; int8_t audio, sub; uint8_t pad[2]; } save_pos;
-typedef struct { uint8_t tv169, display, pad[2]; } save_set;                      /* display: 0 auto, 1 50 Hz, 2 60 Hz */
+typedef struct { uint8_t tv169, display; int8_t volume; uint8_t pad; } save_set;  /* display: 0 auto, 1 50 Hz, 2 60 Hz; volume: steps of 10 % from 100 % */
 extern save_set S;
 void save_load(void);
 const save_pos *save_find(uint32_t project_id);

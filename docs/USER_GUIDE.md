@@ -108,11 +108,17 @@ While winding, you see single pictures without sound.
 | Title list | D-pad up/down: choose. Left/right: one page. A or Start: play. B: back to the stopped screen or root menu. |
 | Panel icons | Left/right: choose. A or up: open. B, Start or down: close. |
 | Panel lists | Up/down: choose. Left/right: one page. A or Start: select. B: back. |
+| Volume (last line of the Audio list) | Left/right: 0 to 150 % in steps of 10 %. A or B: back. |
 | Go to time | Left/right: digit. Up/down: change. A or Start: go. B: back. |
 | Anywhere | A + B + X + Y + Start together: leave the player |
 
 The panel has: Titles, Chapters, Audio, Subtitles, Go to time, Repeat (off, chapter, title), TV shape (4:3 or 16:9),
 Display (automatic, 50 Hz, 60 Hz), Disc menu, Stop, Help. Items that do not apply are greyed out.
+
+The volume also applies to the disc's menus and is kept on the memory card. Above 100 % the quiet parts become louder; parts
+that are loud already can distort.
+
+While the panel is open in a DVD menu, the menu waits: buttons do not reach it, and it does not go on by itself.
 
 After you change the display rate, the player asks if you see the picture. With no answer it goes back after 12 seconds.
 Automatic uses 50 Hz only for PAL material on a European console with a cable that allows it.

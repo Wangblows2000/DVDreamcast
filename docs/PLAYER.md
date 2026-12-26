@@ -72,7 +72,7 @@ from 0, as in the manifest. Node -1 means the built-in title list.
 | `scan shown <n> in <ms> ms` | Pictures shown while winding |
 | `sub show <start ms> at <ms>`, `sub hide <start ms> at <ms>` | Only in the test build: a subtitle appeared or went, and the title time then |
 | `buffering` | The disc was too slow; playback waits and goes on |
-| `title list`, `repeat <n>`, `shape 4:3`, `shape 16:9`, `display <n> Hz`, `ask <title>` | Screens and settings |
+| `volume <percent>`, `title list`, `repeat <n>`, `shape 4:3`, `shape 16:9`, `display <n> Hz`, `ask <title>` | Screens and settings |
 | `insert disc <n>`, `wrong disc <n>`, `disc <n> ok`, `disc removed`, `read retry <n> sector <lba>` | Drive |
 | `save ok`, `save failed`, `save none` | Memory card |
 | `ram ...` | Memory in use at the start |
