@@ -1,18 +1,19 @@
 """The build: runs all conversion steps, resumes interrupted work, writes the discs and checks the result."""
 from __future__ import annotations
-import base64, hashlib, json, logging, os, re, shutil, threading, time
+import base64, hashlib, json, logging, os, platform, re, shutil, sys, threading, time, zlib
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 import numpy as np
-from .. import image
+from .. import __version__, image
 from ..media import MediaError, adpcm, audio, encset, menus as menu_conv, source, subs, tools, video
 from ..model import Project, Title
 from ..results import BuildResult, Check, MediaPlan, TrackResult
 from . import BuildError, Cancelled, dcv, manifest, plan
 
 log = logging.getLogger("dvdreamcast")
+FINEST = 2.1                                         # average quantiser of I and P pictures; the encoder uses 2 or more
 ENGINE = 2                                           # raise when the same settings give different streams
 CODEC = {"ac3": "AC3", "dts": "DTS", "lpcm": "LPCM", "mp2": "MPEG audio"}
 CHANNELS = {1: "mono", 2: "stereo", 6: "5.1", 7: "6.1", 8: "7.1"}
@@ -69,6 +70,9 @@ class Job:
     mono: set = field(default_factory=set)
     bytes: int = 0
     damaged: int = 0                                 # source pictures with errors
+    sound: dict = field(default_factory=dict)        # audio track index -> (damaged packets, seconds without data)
+    chapters: int = 0                                # on the disc
+    finest: bool = False                             # the pictures cannot use more data
 
 
 class Progress:
@@ -168,6 +172,49 @@ def disk_check(folder: Path, need: int, what: str):
                          f"{free / 1e9:.1f} GB are free.")
 
 
+class WorkLock:
+    """Only one build may use a working folder. The operating system holds the lock and drops it when the program ends for any
+    reason, so a file left behind never blocks anything."""
+
+    def __init__(self, folder: Path):
+        self.f = open(folder / "build.lock", "a+b")
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            if e.errno in (11, 13, 35, 36):         # taken; anything else: a file system without locks
+                self.f.close()
+                raise BuildError(f"Another build of this DVD is already working in {folder}. Wait until it is finished or cancel it, "
+                                 "or choose another output folder.") from e
+            log.warning("the working folder cannot be locked: %s", e)
+
+    def close(self):
+        self.f.close()
+
+
+def _earlier(work: Path) -> float:
+    """Seconds spent by interrupted builds whose finished steps are still there."""
+    try:
+        return float(json.loads((work / "elapsed.json").read_text(encoding="utf-8"))) if any((work / "cache").glob("*.json")) else 0.0
+    except (OSError, ValueError, TypeError):
+        return 0.0
+
+
+def _log_system(player: Path):
+    log.info("DVDreamcast %s, Python %s, %s, %s processors", __version__, platform.python_version(), platform.platform(), os.cpu_count())
+    try:
+        log.info("ffmpeg %s", tools.version())
+        d = player.read_bytes()
+        log.info("player %s: %d bytes, crc %08x", player, len(d), zlib.crc32(d))
+    except (OSError, MediaError, tools.subprocess.SubprocessError) as e:
+        log.warning("%s", e)                                      # prepare() reports it properly
+
+
 def build(project: Project, work_dir, progress=None, cancel=None) -> BuildResult:
     t0 = time.time()
     work = Path(work_dir)
@@ -175,7 +222,11 @@ def build(project: Project, work_dir, progress=None, cancel=None) -> BuildResult
         work.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         raise BuildError(f"The working folder {work} cannot be created ({e.strerror or e}).") from e
-    log_path = work / "build.log"
+    try:
+        lock = WorkLock(work)
+    except OSError as e:
+        raise BuildError(f"The working folder {work} cannot be written to ({e.strerror or e}).") from e
+    log_path, before, ok = work / "build.log", _earlier(work), False
     h = logging.FileHandler(log_path, "a", encoding="utf-8")
     h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(threadName)s %(message)s"))
     log.addHandler(h)
@@ -184,16 +235,19 @@ def build(project: Project, work_dir, progress=None, cancel=None) -> BuildResult
     stop = EitherEvent(cancel)
     try:
         log.info("build of %s: %s", project.name, project.build)
+        _log_system(plan.player_file())
         r = _Build(project, work, Progress(progress), stop).run()
-        r.seconds, r.log_path = time.time() - t0, str(log_path)
+        r.seconds, r.log_path, ok = before + time.time() - t0, str(log_path), r.ok
         log.info("finished in %.0f s, ok=%s", r.seconds, r.ok)
         return r
     except image.Cancelled:
+        log.info("cancelled")
         raise Cancelled() from None
     except Cancelled:
         log.info("cancelled")
         raise
     except image.ImageError as e:
+        log.error("%s", e)
         raise BuildError(str(e)) from e
     except MediaError as e:
         log.error("%s", e)
@@ -211,6 +265,14 @@ def build(project: Project, work_dir, progress=None, cancel=None) -> BuildResult
         log.setLevel(old)
         log.removeHandler(h)
         h.close()
+        try:
+            if ok:
+                (work / "elapsed.json").unlink(missing_ok=True)
+            else:
+                (work / "elapsed.json").write_text(json.dumps(before + time.time() - t0), encoding="utf-8")
+        except OSError:
+            pass
+        lock.close()
 
 
 class _Build:
@@ -245,10 +307,12 @@ class _Build:
         same = os.stat(self.work).st_dev == os.stat(next(q for q in (self.out, *self.out.parents) if q.exists())).st_dev
         # what an interrupted build left there is used again or overwritten
         have = sum(f.stat().st_size for d in ("cache", "streams") for f in (self.work / d).glob("*") if f.is_file())
-        need = max(int(est * (3.1 if same else 2.1)) - have, int(est * (1.02 if same else 0))) + 100_000_000
+        discs = max(1, self.res.estimate.discs)
+        size = discs * image.image_bytes(self.b.output, int(est * 1.02) // discs, self.b.cdr_minutes, self.b.fill_disc)
+        need = max(int(est * 2.1) - have, 0) + size * same + 100_000_000
         disk_check(self.work, need, "the working files" + (" and the disc image" if same else ""))
         if not same:
-            disk_check(self.out, int(est * 1.02), "the disc image")
+            disk_check(self.out, size, "the disc image")
         self.cache = Cache(self.work / "cache", [p.source.size, p.source.sha1_head])
         self.titles = plan.included(p)
         self.menus = plan.used_menus(p)
@@ -308,7 +372,7 @@ class _Build:
                 f"{name}: no picture on the DVD, {len(m.buttons)} buttons"
             self.prog("n" + m.id, 1, f"Menu \"{name}\" finished")
             return
-        key = [asdict(m), size, str(fps), k, self.b.deinterlace, encset.SCALE_COLOUR, encset.TAIL, self.p.project_id,
+        key = [asdict(m), size, str(fps), k, self.b.deinterlace, encset.SCALE_COLOUR, encset.TAIL, self.p.project_id, "loop",
                None if m.still else list(map(str, video.codec_args(k, fps, m.video.aspect) + video.BEST))]
         f = self.cache.path(f"M{n:03d}", key, ".DCV")
         facts = f.with_suffix(".facts")
@@ -318,7 +382,7 @@ class _Build:
             d, say = json.loads(facts.read_text(encoding="utf-8"))
             img = lambda i: i and (*i[:4], base64.b64decode(i[4]))
             self.mfacts[m.id] = manifest.MenuFacts(d["id"], d["stream"], d["duration_ms"], img(d["overlay"]),
-                                                   [tuple(map(img, b)) for b in d["buttons"]]), say
+                                                   [tuple(map(img, b)) for b in d["buttons"]], d["loop_ms"]), say
         else:
             part = f.with_name(f.stem + ".part.DCV")
             r = self.named(f"Menu \"{name}\"", menu_conv.convert,self.iso, m, n, size, fps, k, self.cache.dir, part, 0, self.b.deinterlace,
@@ -363,12 +427,45 @@ class _Build:
             chap.append(np.isin(first, j.item.cuts))
             frames.append(first + [j.item.frames])
         self.total = int(sum(s.sum() for s in sizes))
-        r = plan.pack(sizes, chap, self.room, 99 if self.b.allow_multi_disc else 1)
+        r = plan.pack(sizes, chap, self.room, pl.discs)
         if r is None:
             return None
         for j, ps, fr in zip(self.jobs, r[0], frames):
             j.parts = [(fr[a], fr[b], d) for a, b, d in ps]
+        self.used = r[1]
         return len(r[1]), r[2]
+
+    def share_rest(self, pl, kbps):
+        """Room that pictures did not need (black, stills, menus smaller than planned) for the titles that can still use it.
+        New bitrates when more than 5 % of a disc is free and one more encode brings at least 5 %, else None."""
+        need, real = {}, []
+        for j, k in zip(self.jobs, kbps):
+            j.finest = dcv.quantiser(j.m1v, j.gops) < FINEST
+            real.append(round(j.gops[-1].end / 125 / j.item.seconds))
+            for a, b, d in j.parts:
+                if not j.finest:
+                    need[d] = need.get(d, 0) + sum(g.end - g.offset for g in j.gops if a <= g.first_frame < b)
+        free = [1 - u / self.room for u in self.used]
+        log.info("planned %s kbit/s, real %s, at the finest quantiser: %s; free per disc: %s", kbps, real,
+                 [j.title.id for j in self.jobs if j.finest], [f"{100 * f:.1f} %" for f in free])
+        if not self.b.fill_disc or self.b.video_kbps or max(free) <= 0.05:
+            return None
+        gain = {d: 0.97 * free[d - 1] * self.room / n for d, n in need.items()}
+        new = [k if j.finest else max(k, min(t, int(k * (1 + min(gain[d] for *_, d in j.parts))))) for j, k, t in zip(self.jobs, kbps, pl.top)]
+        return new if any(n >= 1.05 * k for n, k in zip(new, kbps)) else None
+
+    def cut_sentences(self) -> list[str]:
+        """Where a title goes on on another disc: title, chapter, time."""
+        from ..report import time_text
+        out = []
+        for j in self.jobs:
+            for (_, _, d0), (a, _, d1) in zip(j.parts, j.parts[1:]):
+                if d0 != d1:
+                    c = sum(x <= a for x in j.item.cuts)
+                    where = f"at the start of chapter {c}" if a in j.item.cuts else f"inside chapter {c}, which is longer than a disc,"
+                    out.append(f"{j.title.name} is cut {where} at {time_text(self.ms(j, a))}: disc {d0} ends there and disc {d1} goes on. "
+                               "The player asks for the disc when it is needed.")
+        return out
 
     def encode_audio(self, j: Job, k: int, rate: int):
         t, it = j.title, j.item
@@ -376,13 +473,14 @@ class _Build:
         tr = next(a for a in t.audio if a.index == idx)
         fn, fd = it.fps.numerator, it.fps.denominator
         parts = [(round(a * rate * fd / fn), dcv.blocks_needed(b - a, fn, fd, rate)) for a, b, _ in j.parts]
-        key = [[asdict(c) for c in t.cells], tr.stream_id, tr.channels, rate, parts, audio.chain(rate, tr.channels, False)]
+        key = [[asdict(c) for c in t.cells], tr.stream_id, tr.channels, rate, parts, audio.chain(rate, tr.channels, False), "checked"]
         outs = [self.cache.path(f"{t.id}a{idx}p{i + 1}", key + [i], ".wav") for i in range(len(parts))]
         notes = [self.cache.note(o) for o in outs]
         if not all(notes):
             tmp = [o.with_name(o.stem + ".part.wav") for o in outs]
             say = lambda x: self.prog(f"a{t.id}", (k + x) / len(j.channels), f"{t.name}: converting audio track {idx + 1}")
-            n = audio.encode(self.iso, j.tl, tr.stream_id, tr.channels, rate, parts, tmp, False, say, self.cancel)
+            found = {}
+            n = audio.encode(self.iso, j.tl, tr.stream_id, tr.channels, rate, parts, tmp, False, say, self.cancel, found)
             mono = n > 0 and tr.channels != 1 and audio.is_dual_mono(tmp)
             if mono:                                      # both sides are equal: one channel carries everything
                 audio.encode(self.iso, j.tl, tr.stream_id, tr.channels, rate, parts, tmp, True, say, self.cancel)
@@ -391,10 +489,11 @@ class _Build:
                 got = len(adpcm.blocks_of_wav(o, ch))
                 if got != blocks:
                     raise BuildError(f"{t.name}: audio track {idx + 1} has a wrong length ({got} of {blocks} blocks).")
-                notes[q] = self.cache.done(o, outs[q], packs=n, channels=ch)
+                notes[q] = self.cache.done(o, outs[q], packs=n, channels=ch, **found)
         j.tracks[k], j.channels[k] = outs, notes[0]["channels"]
         if not notes[0]["packs"]:
             j.silent.add(idx)
+        j.sound[idx] = notes[0]["damaged"], notes[0]["missing"]
         if k == len(j.channels) - 1:
             self.prog("a" + t.id, 1, f"{t.name}: sound finished")
         if notes[0]["channels"] < (1 if tr.channels == 1 else 2):
@@ -434,44 +533,78 @@ class _Build:
         self.room = image.capacity(self.b.output, self.b.cdr_minutes) - over
 
         items = [j.item for j in self.jobs]
-        pl = plan.solve(p, items, over)
+        # the real data must not add a disc to what the estimate told the user: the picture gives way instead
+        solve = lambda: plan.solve(p, items, over, most_discs=max(1, res.estimate.discs))
+        pl = solve()
         if not pl.fits:
-            raise BuildError("The selection does not fit on one disc even at the lowest quality. Allow several discs, or leave out "
-                             "titles or audio tracks.")
+            raise BuildError(" ".join(w for w in res.estimate.warnings if "not fit" in w) or
+                             "The selection does not fit, even at the lowest quality. Leave out titles or audio tracks.")
+        # the sound first: then its real size is known (a track with equal sides needs half) and the pictures get the rest
+        workers = max(1, min(3, self.cores // 3))
+        sound = lambda: parallel([lambda j=j: [self.named(j.title.name, self.encode_audio, j, k, pl.rate) for k in range(len(j.channels))]
+                                  for j in self.jobs], workers + 1, self.cancel)
+        for _ in range(2):
+            for j in self.jobs:
+                j.tracks, j.parts = [None] * len(j.channels), [(0, j.item.frames, 1)]
+            sound()
+            for j in self.jobs:
+                j.item.channels = list(j.channels)
+            rate, pl = pl.rate, solve()
+            if not pl.fits or pl.rate == rate:
+                break
+        if not pl.fits:
+            raise BuildError("The selection does not fit on the discs once the real size of the menus and the sound is known. "
+                             "Leave out titles or audio tracks.")
         self.sizes = {j.title.id: s for j, s in zip(self.jobs, pl.sizes)}
         kbps = list(pl.kbps)
-        workers = max(1, min(3, self.cores // 3))
         parallel([lambda j=j, k=k: self.named(j.title.name, self.encode_video, j, self.sizes[j.title.id], k) for j, k in zip(self.jobs, kbps)], workers, self.cancel)
-        for attempt in range(4):
+        encode = lambda rates, again=True: parallel([lambda j=j, k=k: self.named(j.title.name, self.encode_video, j, self.sizes[j.title.id], k, again)
+                                                     for j, k in zip(self.jobs, rates)], workers, self.cancel)
+        for attempt in range(6):
             lay = self.layout(pl)
-            if lay and lay[0] <= pl.discs:
+            if lay:
                 break
-            # the encoder missed its target (very hard or very short material): correct by the measured excess
-            if attempt == 3:
-                if lay:
-                    res.modified.append(f"The pictures needed more data than planned: {lay[0]} discs instead of {pl.discs}.")
-                    break
-                raise BuildError("The converted titles do not fit on the disc. Choose a lower bitrate, another profile, or fewer titles.")
+            # the encoder missed its target (very hard or very short material): correct by the measured excess, never by one
+            # more disc than the user was told
+            if attempt == 5:
+                raise BuildError("The converted titles do not fit on the " + ("disc" if pl.discs == 1 else f"{pl.discs} discs")
+                                 + ". Choose a lower bitrate, another profile, or fewer titles.")
             real = sum(j.gops[-1].end for j in self.jobs)
             excess = self.total - pl.discs * self.room
-            f = min(0.97, (real - excess) / real - 0.01)
+            f = max(0.3, min(0.97, (real - excess) / real - 0.01) - 0.04 * attempt)
             kbps = [max(80, int(k * f)) for k in kbps]
             log.info("too large by %d bytes, again with %s kbit/s", excess, kbps)
-            parallel([lambda j=j, k=k: self.named(j.title.name, self.encode_video, j, self.sizes[j.title.id], k, True) for j, k in zip(self.jobs, kbps)], workers, self.cancel)
+            encode(kbps)
+        # simple pictures leave space over: give it to the titles that can use it
+        better = self.share_rest(pl, kbps)
+        if better:
+            keep = [(j.m1v, j.gops, j.damaged, j.parts) for j in self.jobs], self.used, lay, kbps
+            part, base = 1.0, self.total
+            for attempt in range(3):
+                rates = [int(a + (b - a) * part) for a, b in zip(kbps, better)]
+                log.info("space left over: %s instead of %s kbit/s", rates, kbps)
+                encode(rates)
+                new = self.layout(pl)
+                if new:
+                    kbps, lay = rates, new
+                    break
+                # too much after all: as much of the gain as the measured growth leaves room for
+                part *= max(0.2, min(0.9, 0.96 * (pl.discs * self.room - base) / max(self.total - base, 1)))
+            else:                                                # not after all: back to what fitted
+                old, self.used, lay, kbps = keep
+                for j, x in zip(self.jobs, old):
+                    j.m1v, j.gops, j.damaged, j.parts = x
         discs, inside = lay
-        if inside:
-            res.modified.append("A chapter is longer than a disc, so a title had to be cut inside a chapter.")
+        if discs > 1:
+            res.modified += self.cut_sentences()
         # the estimate was made from the DVD's tables: state what was really done
         if self.b.video_kbps and kbps != list(pl.kbps):
             res.modified.append(f"The chosen picture bitrate of {self.b.video_kbps} kbit/s did not fit; "
                                 f"{min(kbps)} to {max(kbps)} kbit/s was used.")
-        real = replace(pl, discs=discs, kbps=list(pl.kbps) if self.b.video_kbps else kbps)
+        real = replace(pl, discs=discs, used=self.used, kbps=list(pl.kbps) if self.b.video_kbps else kbps)
         res.estimate.compromises = plan.sentences(p, items, real) + plan.method_sentences(p, items)
 
-        for j in self.jobs:
-            j.tracks = [None] * len(j.channels)
-        # one after the other per title keeps its progress readable; titles in parallel
-        parallel([lambda j=j: [self.named(j.title.name, self.encode_audio, j, k, pl.rate) for k in range(len(j.channels))] for j in self.jobs], workers + 1, self.cancel)
+        sound()                                  # again only for titles that were split: every part begins its own block grid
 
         self.streams = self.work / "streams"
         shutil.rmtree(self.streams, ignore_errors=True)
@@ -499,6 +632,7 @@ class _Build:
             if len(keep) < len(ms):
                 res.modified.append(f"{t.name}: chapters without length were joined with their neighbours.")
                 ms = [ms[k] for k in keep] if self.renumber(t, keep) else ms
+            j.chapters = len(ms)
             tf.append(manifest.TitleFacts(t.id, self.ms(j, j.item.frames), [(self.ms(j, a), self.ms(j, b), d) for a, b, d in j.parts], ms,
                                           list(zip(a_kept, j.channels)), [(i, any(e.forced for e in ev)) for i, ev in zip(s_kept, j.subs)]))
         mf = [self.mfacts[m.id][0] for m in self.menus]
@@ -528,8 +662,11 @@ class _Build:
     def report(self, pl, kbps, res: BuildResult):
         p = self.p
         res.removed = list(res.estimate.removed)
-        for i, (j, k) in enumerate(zip(self.jobs, kbps)):
+        for j, k in zip(self.jobs, kbps):
             t, it = j.title, j.item
+            low = j.finest and plan.below_plan(t.name, k, round(j.gops[-1].end / 125 / it.seconds))
+            if low:
+                res.modified.append(low)
             if j.damaged:
                 res.modified.append(f"{t.name}: at least {j.damaged} picture{'s' * (j.damaged > 1)} on the DVD image "
                                     "could not be read without errors; the faulty places were filled in from the pictures around them.")
@@ -537,12 +674,14 @@ class _Build:
                                        round(j.gops[-1].end / 125 / it.seconds), pl.rate if j.channels else 0,
                                        round(sum(j.channels) * pl.rate * 512 * 8 / 1017 / 1000), j.method, t.video.aspect == "16:9",
                                        self.ms(j, it.frames), j.bytes, sorted({d for *_, d in j.parts})))
+            res.plans[-1].chapters = j.chapters
         for m in self.menus:
             if m.id not in self.mfiles:
                 continue
             with dcv.Reader(self.mfiles[m.id]) as r:
                 res.plans.append(MediaPlan(m.id, m.name or m.id, r.width, r.height, r.fps_num, r.fps_den, plan.menu_plan(p, m)[2], r.audio_rate,
-                                           round(sum(r.audio_channels) * r.audio_rate * 512 * 8 / 1017 / 1000), "none", bool(r.aspect),
+                                           round(sum(r.audio_channels) * r.audio_rate * 512 * 8 / 1017 / 1000),
+                                           "none" if m.still else plan.output_fps(p, m.video)[1], bool(r.aspect),
                                            m.duration_ms, self.mfiles[m.id].stat().st_size, list(self.files)))
         jobs = {j.title.id: j for j in self.jobs}
         for t in p.titles:
@@ -563,6 +702,13 @@ class _Build:
                     if x.index in j.silent:
                         tr.notes.append("the DVD lists this track but contains no sound for it; it is silent")
                         res.modified.append(f"{t.name}: audio track {x.index + 1} has no data on the DVD and is silent.")
+                    bad, gap = j.sound.get(x.index, (0, 0))
+                    if bad:
+                        tr.notes.append(f"at least {bad} damaged places on the DVD, heard as short gaps or noise")
+                        res.modified.append(f"{t.name}: the sound of audio track {x.index + 1} is damaged on the DVD in at least {bad} places.")
+                    if gap:
+                        tr.notes.append(f"the DVD has no sound data for {gap:.0f} seconds of it; silent there")
+                        res.modified.append(f"{t.name}: audio track {x.index + 1} has no data for {gap:.0f} seconds on the DVD; it is silent there.")
                 res.tracks.append(tr)
             for x in t.subs:
                 tr = TrackResult(t.id, "sub", x.index, x.lang, x.name, "DVD subpicture", kept=x.index in s_kept)
@@ -591,9 +737,11 @@ class _Build:
                            for c in manifest.verify(self.dcm[d], self.dci, [n for n, _ in files])]
             size = sum(-(-(len(s) if isinstance(s, bytes) else os.path.getsize(s)) // 2048) * 2048 for _, s in files)
             res.actual_bytes.append(size)
+            cap, planned = res.estimate.capacity_bytes or 1, (res.estimate.disc_bytes + [0] * discs)[d - 1]
+            log.info("disc %d: %d bytes of content, %.1f %% of the disc (planned %.1f %%)", d, size, 100 * size / cap, 100 * planned / cap)
             say = lambda f, msg="": self.prog("disc", (d - 1 + f) / discs, f"Writing disc {d} of {discs}" if discs > 1 else "Writing the disc image")
             stem = name + (f" (disc {d} of {discs})" if discs > 1 else "")
-            kw = dict(progress=say, cancel=self.cancel, disc=(d, discs))
+            kw = dict(progress=say, cancel=self.cancel, disc=(d, discs), fill=self.b.fill_disc)
             self.out.mkdir(parents=True, exist_ok=True)
             if self.b.output == "gdi":
                 f = image.make_gdi(files, self.out, stem, title, **kw)
@@ -601,47 +749,70 @@ class _Build:
                 from ..image.gdi import safe_stem
                 f = image.make_cdi(files, self.out / (safe_stem(stem) + ".cdi"), title, minutes=self.b.cdr_minutes, **kw)
             res.images.append(str(f))
+            res.filler_bytes = [*getattr(res, "filler_bytes", []), max(0, space_in_image(f) - size)]
 
     # ---- checks on the finished product ----
     def validate(self, pl, res: BuildResult):
-        checks = res.checks
-        n, steps = 0, 2 * len(self.jobs) + len(self.menus) + len(res.images)
+        """Read everything back. Streams and images are independent of each other, so several are checked at the same time."""
+        tasks = []                                        # (weight, message, function(tick) -> list of checks), in report order
 
-        def step(msg):
-            nonlocal n
-            _check(self.cancel)
-            self.prog("check", n / steps * 0.99, "Checking: " + msg)
-            n += 1
+        def stream(f, label):
+            def run(tick):
+                out = dcv.verify(f, self.cancel)
+                tick(0.1)
+                with dcv.Reader(f) as r:
+                    frames = r.frame_count
+                got, msg = video.decode_check(dcv.extract_video(f), self.cancel, lambda n: tick(0.1 + 0.9 * n / max(frames, 1)))
+                return out + [Check(f"{label}: decodable", got == frames and not msg, msg[:300] or f"{got} pictures decoded without error")]
+            return run
+
+        def length(j, files):
+            def run(tick):
+                t, it, total = j.title, j.item, 0
+                for f in files:
+                    with dcv.Reader(f) as r:
+                        total += r.frame_count
+                real, nominal = j.tl.seconds * float(it.fps), t.duration_ms / 1000 * float(it.fps)
+                return [Check(f"{t.name}: running time", abs(total - real) <= 1, f"{total} pictures, source {real:.1f}"),
+                        Check(f"{t.name}: running time stated by the DVD", abs(total - nominal) <= max(1, 0.002 * nominal),
+                              f"{total} pictures, DVD table {nominal:.1f}", "warning")]
+            return run
+
+        def disc(i, f):
+            def run(tick):
+                found = image.validate_image(f, self.cancel)
+                _check(self.cancel)                      # a cancelled check looks like a failed one
+                return [Check(f"Disc {i + 1}: {c.name}" if len(res.images) > 1 else c.name, c.ok, c.detail, c.level) for c in found]
+            return run
         for j in self.jobs:
-            t, it = j.title, j.item
-            step(t.name)
             files = [self.streams / f"T{j.number:03d}_{i + 1:02d}.DCV" for i in range(len(j.parts))]
-            total = 0
-            for f in files:
-                checks += dcv.verify(f, self.cancel)
-                with dcv.Reader(f) as r:
-                    total += r.frame_count
-            real = j.tl.seconds * float(it.fps)
-            checks.append(Check(f"{t.name}: running time", abs(total - real) <= 1, f"{total} pictures, source {real:.1f}"))
-            nominal = t.duration_ms / 1000 * float(it.fps)
-            checks.append(Check(f"{t.name}: running time stated by the DVD", abs(total - nominal) <= max(1, 0.002 * nominal),
-                                f"{total} pictures, DVD table {nominal:.1f}", "warning"))
-            step(f"{t.name}, decoding")
-            for f in files:
-                got, msg = video.decode_check(dcv.extract_video(f), self.cancel)
-                with dcv.Reader(f) as r:
-                    checks.append(Check(f"{f.name}: decodable", got == r.frame_count and not msg, msg[:300] or f"{got} pictures decoded without error"))
-        for m in (m for m in self.menus if m.id in self.mfiles):
-            step(m.name or m.id)
-            checks += dcv.verify(self.mfiles[m.id], self.cancel)
-            got, msg = video.decode_check(dcv.extract_video(self.mfiles[m.id]), self.cancel)
-            with dcv.Reader(self.mfiles[m.id]) as r:
-                checks.append(Check(f"{m.name or m.id}: decodable", got == r.frame_count and not msg, msg[:300] or f"{got} pictures"))
-        checks.append(player_check(self.player))
-        for i, f in enumerate(res.images):
-            step("disc image")
-            for c in image.validate_image(f):
-                checks.append(Check(f"Disc {i + 1}: {c.name}" if len(res.images) > 1 else c.name, c.ok, c.detail, c.level))
+            tasks += [(f.stat().st_size, j.title.name, stream(f, f.name)) for f in files] + [(1, j.title.name, length(j, files))]
+        tasks += [(f.stat().st_size, m.name or m.id, stream(f, m.name or m.id)) for m in self.menus if (f := self.mfiles.get(m.id))]
+        tasks.append((1, "player", lambda tick: [player_check(self.player)]))
+        tasks += [(res.actual_bytes[i] / 2, "disc image", disc(i, f)) for i, f in enumerate(res.images)]
+        total, state, results = sum(w for w, *_ in tasks), [0.0] * len(tasks), [[] for _ in tasks]
+
+        def job(i):
+            weight, name, run = tasks[i]
+
+            def tick(x):
+                state[i] = weight * min(1.0, x)
+                self.prog("check", sum(state) / total * 0.99, "Checking: " + name)
+            _check(self.cancel)
+            tick(0)
+            results[i] = run(tick)
+            tick(1)
+        order = sorted(range(len(tasks)), key=lambda i: -tasks[i][0])          # long ones first
+        parallel([lambda i=i: job(i) for i in order], max(2, min(6, self.cores // 2)), self.cancel)
+        for x in results:
+            res.checks += x
+
+
+def space_in_image(path) -> int:
+    """Bytes that the files and the filler of a finished image take up, measured in the image."""
+    from ..image.common import CD_POSTGAP, DATA_START
+    from ..image.read import Image
+    return (Image(path).data.sectors - DATA_START - (CD_POSTGAP if str(path).lower().endswith(".cdi") else 0)) * 2048
 
 
 def player_check(path: Path) -> Check:

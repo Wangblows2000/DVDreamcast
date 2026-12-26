@@ -54,7 +54,7 @@ def filter_chain(spec: VideoSpec, std: str, hold: float = 1) -> str:
 def codec_args(kbps: int, fps: Fraction, aspect: str, keyframes=()) -> list:
     bf = encset.best(fps, aspect, "quality")[4]
     peak, vbv = encset.rate_control(kbps, fps, aspect)
-    a = ["-c:v", "mpeg1video", "-g", encset.gop(fps, bf), "-bf", bf, "-flags", "+cgop", "-sc_threshold", 1000000000,
+    a = ["-c:v", "mpeg1video", "-g", encset.gop(fps, bf, kbps), "-bf", bf, "-flags", "+cgop", "-sc_threshold", 1000000000,
          "-b:v", f"{kbps}k", "-maxrate", f"{peak}k", "-bufsize", f"{vbv}k",
          "-qmin", 2]
     kf = [k for k in keyframes if k > 0]
@@ -87,12 +87,13 @@ def encode(iso, tl: source.Timeline, spec: VideoSpec, std: str, out: Path, progr
     return damaged
 
 
-def decode_check(chunks, cancel=None) -> tuple[int, str]:
+def decode_check(chunks, cancel=None, progress=None) -> tuple[int, str]:
     """Decode an MPEG-1 stream with ffmpeg: (pictures, messages). Any message means damage."""
     import tempfile
     with tempfile.TemporaryFile() as f:
         err = tools.run(["-xerror", "-err_detect", "explode", "-f", "mpegvideo", "-i", "pipe:0", "-map", "0:v:0", "-fps_mode", "passthrough",
-                         "-f", "framehash", "-hash", "adler32", "-"], feed=chunks, cancel=cancel, stdout=f)
+                         "-f", "framehash", "-hash", "adler32", "-"], feed=chunks, cancel=cancel, stdout=f,
+                        progress=progress, frames=True)
         f.seek(0)
         n = sum(1 for line in f if line[:1] not in (b"#", b"\n"))
     return n, "\n".join(l for l in err.splitlines() if re.search(r"error|invalid|corrupt|damag|missing|conceal", l, re.I))

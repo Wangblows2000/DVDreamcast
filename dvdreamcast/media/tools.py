@@ -7,7 +7,7 @@ from . import Cancelled, MediaError
 log = logging.getLogger("dvdreamcast")
 NEED = {"encoders": ("mpeg1video", "adpcm_ima_wav", "pcm_s16le"),
         "decoders": ("mpeg2video", "ac3", "dca", "mp2", "pcm_dvd", "mpeg1video"),
-        "filters": ("bwdif", "fieldmatch", "decimate", "aresample", "tpad", "scale", "fps", "pan")}
+        "filters": ("bwdif", "repeatfields", "fieldmatch", "decimate", "aresample", "tpad", "scale", "fps", "pan")}
 NO_WINDOW = {"creationflags": 0x08000000} if sys.platform == "win32" else {}
 EXE = ".exe" if sys.platform == "win32" else ""
 
@@ -60,6 +60,13 @@ def find_ffmpeg() -> Path:
         problems.append(f"{p}: lacks {', '.join(miss)}")
     raise MediaError("No usable ffmpeg was found. Install ffmpeg (a full build, version 5 or newer), or put it into the "
                      "'ffmpeg' folder next to this program." + ("\n" + "\n".join(problems) if problems else ""))
+
+
+def version() -> str:
+    """Path and version line of the ffmpeg in use, for logs."""
+    p = find_ffmpeg()
+    r = subprocess.run([str(p), "-version"], capture_output=True, text=True, errors="replace", timeout=30, **NO_WINDOW)
+    return f"{p}: {(r.stdout.splitlines() or ['?'])[0]}"
 
 
 def run(args, *, feed=None, progress=None, cancel=None, frames: bool = False, stdout=None) -> str:

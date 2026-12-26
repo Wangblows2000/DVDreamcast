@@ -1,6 +1,6 @@
 """PROJECT.DCM (titles, tracks, menus, navigation graph) and MENUS.DCI (menu bitmaps), see player/include/dcfmt.h."""
 from __future__ import annotations
-import copy, struct, unicodedata, zlib
+import copy, re, struct, unicodedata, zlib
 from dataclasses import dataclass, field
 from typing import Optional
 from ..media import bitmap
@@ -49,6 +49,18 @@ class MenuFacts:
     duration_ms: int = 0                                              # of the stream
     overlay: Optional[tuple] = None
     buttons: list[tuple] = field(default_factory=list)                # (normal, select, action) per button
+    loop_ms: int = 0                                                  # where a loop starts again: exact time of a chunk start
+
+
+MAX_FILE = 3 << 20                                   # player/src/manifest.c refuses a larger PROJECT.DCM
+
+
+def shown_name(t, count: int) -> str:
+    """Title name for the player's list. The analysis only numbers the titles; what kind each one is helps to choose.
+    Names from the user stay as they are."""
+    name = t.name or f"Title {t.number}"
+    what = {"extra": "bonus", "other": "other"}.get(t.kind)
+    return f"{name} ({what})" if what and count > 1 and re.fullmatch(r"(Title|Unlisted clip) \d+", name) else name
 
 
 def text(s: str) -> str:
@@ -230,7 +242,7 @@ def compile_project(project: Project, titles: list[TitleFacts], menus: list[Menu
             tab["chapters"].append(CHAPTER.pack(ms, S(t.chapters[k].name if k < len(t.chapters) else "")))
         for p, (a, b, d) in enumerate(f.parts):
             tab["parts"].append(PART.pack(a, b, d, p + 1, 0))
-        tab["titles"].append(TITLE.pack(S(t.name or f"Title {t.number}"), f.duration_ms, fp, len(f.parts), fc,
+        tab["titles"].append(TITLE.pack(S(shown_name(t, len(titles))), f.duration_ms, fp, len(f.parts), fc,
                                         len(f.chapter_ms or [0]), fa, len(f.audio), fs, len(f.subs), int(t.video.aspect == "16:9"),
                                         KIND.get(t.kind, 2), 0 if f.audio else -1, -1, 0))
         pal |= t.video.standard == "PAL" and (t.kind == "feature" or len(titles) == 1)
@@ -247,15 +259,18 @@ def compile_project(project: Project, titles: list[TitleFacts], menus: list[Menu
             tab["buttons"].append(BUTTON.pack(x0, y0, max(1, x1 - x0), max(1, y1 - y0), *nav, BTN_AUTO * bt.auto_action, 0, 0, 0,
                                               *(where.get((f.id, (b, s)), NONE) for s in range(3))))
         hold, flags = menu_timing(project, f, nodes)
-        tab["menus"].append(MENU.pack(NONE if f.stream is None else f.stream, fb, nb, where[(f.id, "overlay")], hold, 0,
+        tab["menus"].append(MENU.pack(NONE if f.stream is None else f.stream, fb, nb, where[(f.id, "overlay")], hold,
+                                      min(f.loop_ms, max(0, f.duration_ms - 1)) if flags & MENU_LOOP else 0,
                                       min(m.buttons_start_ms, max(0, f.duration_ms - 1)), int(m.video.aspect == "16:9"), flags, 0, 0,
                                       S(m.name or "Menu")))
     ref = lambda i: NONE if i is None else i
+    lists: dict[tuple, int] = {}                        # equal target lists are stored once
     for n in nodes:
         ft, a, b, c = 0, 0, 0, NONE
         if n.type == "menu":
-            ft = len(tab["targets"])
-            tab["targets"] += [struct.pack("<I", t) for t in n.targets]
+            ft = lists.setdefault(tuple(n.targets), len(tab["targets"]))
+            if ft == len(tab["targets"]):
+                tab["targets"] += [struct.pack("<I", t) for t in n.targets]
             a, b = mpos[n.menu], KEEP_BUTTON if n.button < 0 else min(n.button, max(0, len(n.targets) - 1))
         elif n.type == "play":
             a = tpos[n.title]
@@ -352,6 +367,8 @@ def verify(dcm: bytes, dci: bytes, files=None) -> list[Check]:
             string(d, off)
         except ValueError as e:
             need(False, str(e))
+    need(len(dcm) <= MAX_FILE, f"the menu structure is too large for the player ({len(dcm) / 1e6:.1f} MB, limit {MAX_FILE / 1e6:.1f}); "
+         "leave the DVD menus out")
     st(d["title_str"])
     need(1 <= d["disc_index"] <= d["disc_count"], "disc number")
     need(n["titles"] > 0, "no titles")
@@ -385,7 +402,7 @@ def verify(dcm: bytes, dci: bytes, files=None) -> list[Check]:
         st(name)
         span(fb, nb, "buttons", who)
         img_ref(ov, who)
-        need(aspect < 2 and flags in (0, 1, 2), f"{who}: values")
+        need(aspect < 2 and flags in (0, 1, 2) and (loop == 0 or flags == MENU_LOOP), f"{who}: values")
         need(names is None or stream == NONE or f"M{stream:03d}.DCV" in names, f"M{stream:03d}.DCV is missing on the disc")
         for k, b in enumerate(d["buttons"][fb:fb + nb]):
             x, y, w, h = b[:4]

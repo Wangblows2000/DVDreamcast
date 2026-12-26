@@ -230,9 +230,11 @@ def test_colours_are_full_range(tmp_path):
     assert y[:, :140].min() >= 252 and y[:, 180:].max() <= 3
 
 
-def test_gop_is_half_a_second():
+def test_gop_length():
+    """Half a second, a second at low bitrates; always 1 + n * (B B P) and within the chunk limits of the player."""
     for fps in (Fraction(25), Fraction(24000, 1001), Fraction(30000, 1001)):
         assert 0.4 < encset.gop(fps, 2) / fps < 0.6 and encset.gop(fps, 2) % 3 == 1
+        assert 0.9 < encset.gop(fps, 2, 700) / fps < 1.1 and encset.gop(fps, 2, 700) % 3 == 1 and encset.gop(fps, 2, 1201) == encset.gop(fps, 2)
 
 
 @pytest.mark.parametrize("a,b", [(2, 6), (1, 2), (6, 2), (1, 6)])

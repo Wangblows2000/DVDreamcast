@@ -190,6 +190,7 @@ class BuildOptions:
     include_menus: bool = True
     cdr_minutes: int = 80             # 74 | 80
     allow_multi_disc: bool = True
+    fill_disc: bool = True            # use the whole disc: best bitrate that fits, image at full capacity
     # advanced overrides, None = from the profile; clamped to media.limits
     video_kbps: Optional[int] = None
     video_width: Optional[int] = None
@@ -205,7 +206,7 @@ class Project:
     format: str = FORMAT
     version: list[int] = field(default_factory=lambda: list(VERSION))
     name: str = ""
-    project_id: int = 0               # 32-bit, stable for the same source + options
+    project_id: int = 0               # 32-bit, from the source alone; the set number on the discs also covers their contents (manifest.py)
     source: Source = field(default_factory=Source)
     titles: list[Title] = field(default_factory=list)
     menus: list[Menu] = field(default_factory=list)

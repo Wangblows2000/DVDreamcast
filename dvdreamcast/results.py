@@ -37,7 +37,8 @@ class Estimate:
     capacity_bytes: int = 0       # per disc, usable for files
     total_bytes: int = 0
     discs: int = 1
-    disc_bytes: list[int] = field(default_factory=list)
+    disc_bytes: list[int] = field(default_factory=list)    # content per disc, without what only fills the image
+    disc_fill: list[float] = field(default_factory=list)   # disc_bytes as a share of capacity_bytes, 0..1
     plans: list[MediaPlan] = field(default_factory=list)
     compromises: list[str] = field(default_factory=list)   # plain sentences: what changes and why
     removed: list[str] = field(default_factory=list)       # what the user's selection leaves out

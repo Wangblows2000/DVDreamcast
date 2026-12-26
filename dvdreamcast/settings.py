@@ -5,7 +5,7 @@ from pathlib import Path
 
 log = logging.getLogger("dvdreamcast")
 MAX_RECENT = 8
-DEFAULTS = {"recent": [], "last_project": "", "output_dir": "", "output": "gdi", "profile": "balanced",
+DEFAULTS = {"recent": [], "last_project": "", "output_dir": "", "output": "gdi", "output_chosen": False, "profile": "balanced",
             "cdr_minutes": 80, "pending_build": None, "geometry": ""}
 
 

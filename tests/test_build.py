@@ -1,11 +1,11 @@
-import copy, dataclasses, json, threading, time
+import copy, dataclasses, json, re, threading, time
 from fractions import Fraction
 import numpy as np
 import pytest
 import dvdsynth, make_fixture
 from dvdreamcast import build, image, model
 from dvdreamcast.build import dcv, engine, manifest, plan
-from dvdreamcast.media import adpcm, tools, video
+from dvdreamcast.media import adpcm, encset, tools, video
 
 ok = lambda checks: [c for c in checks if not c.ok]
 
@@ -174,24 +174,121 @@ def film(minutes, titles=1, audio=2, **opt):
     return p
 
 
+def assert_full(e):
+    """Every disc is full, or its titles have the best picture the console plays, or chapters are in the way; and it is said."""
+    best = lambda p: encset.max_kbps((p.width, p.height), Fraction(p.fps_num, p.fps_den), "16:9" if p.letterboxed_on_4_3 else "4:3", "quality", p.audio_kbps)
+    assert len(e.disc_fill) == e.discs and e.disc_fill == [round(b / e.capacity_bytes, 4) for b in e.disc_bytes]
+    said = [c for c in e.compromises if "content fills" in c]
+    if min(e.disc_fill) < 0.95:
+        assert said, e.compromises
+        for c in said:
+            on = {int(x) for x in re.findall(r"disc (\d+) to", c)} or {1}
+            top = [p.video_kbps >= 0.97 * best(p) for p in e.plans if p.id[0] == "t" and on & set(p.discs)]
+            assert all(top) if "highest bitrate" in c else "at a chapter" in c and e.discs > 1 and not all(top)
+    elif min(e.disc_fill) > 0.97:
+        assert not said
+
+
 @pytest.mark.parametrize("out", ["gdi", "cdi"])
 @pytest.mark.parametrize("prof", ["quality", "balanced", "content"])
 @pytest.mark.parametrize("minutes,titles", [(5, 1), (24, 1), (24, 8), (150, 1), (240, 1)])
 def test_estimate_is_consistent(out, prof, minutes, titles):
     e = build.estimate(film(minutes, titles, output=out, profile=prof))
-    assert e.fits and len(e.disc_bytes) == e.discs and max(e.disc_bytes) <= e.capacity_bytes
+    if prof != "quality":
+        assert e.discs == 1                                                 # only maximum quality may divide the content
+    if not e.fits:                                                          # balanced refuses a poor picture, content only the impossible
+        assert prof != "quality" and minutes * titles >= (150 if prof == "balanced" else 180) and "does not fit on one disc" in e.warnings[0]
+        return
+    assert len(e.disc_bytes) == e.discs and max(e.disc_bytes) <= e.capacity_bytes
     assert all(p.discs == sorted(p.discs) and p.discs for p in e.plans)
-    if prof == "quality":
-        assert len({p.video_kbps for p in e.plans}) == 1 and not any("lowered" in c for c in e.compromises)
+    assert_full(e)
     assert (e.discs > 1) == any("discs" in c and "needs" in c for c in e.compromises)
     assert any("down to stereo" in c for c in e.compromises)
 
 
 def test_profiles_order():
-    r = {p: build.estimate(film(120, output="gdi", profile=p)) for p in ("quality", "balanced", "content")}
-    assert r["quality"].discs >= r["balanced"].discs >= r["content"].discs == 1
-    assert r["quality"].plans[0].video_kbps >= r["balanced"].plans[0].video_kbps > r["content"].plans[0].video_kbps
-    assert any("Picture size" in c for c in r["content"].compromises)
+    """Only maximum quality takes more discs, and only when one disc looks poor; the bitrate always fills the discs."""
+    r = {p: build.estimate(film(150, audio=2, output="cdi", profile=p)) for p in ("quality", "balanced", "content")}
+    assert r["quality"].discs > r["balanced"].discs == r["content"].discs == 1 and not r["balanced"].fits
+    assert r["quality"].plans[0].video_kbps > r["content"].plans[0].video_kbps
+    assert all(min(e.disc_fill) > 0.97 for e in r.values() if e.fits)
+    assert any("Picture size reduced" in c for c in r["content"].compromises)
+    short = [build.estimate(film(30, profile=p)).plans[0].video_kbps for p in r]
+    assert len(set(short)) == 1 and build.estimate(film(30, profile="content", fill_disc=False)).plans[0].video_kbps < short[0]
+
+
+def menu(i, seconds, still=False, scan="progressive"):
+    return model.Menu(f"m{i:03d}", video=model.VideoInfo("PAL", 720, 576, 25, 1, scan=scan), cells=[model.Cell(i, i, seconds * 1000)],
+                      duration_ms=seconds * 1000, still=still, name=f"Menu {i}")
+
+
+def test_menus_get_what_the_titles_cannot_use():
+    def plans(minutes, **o):
+        p = film(minutes, output="cdi", **o)
+        p.menus = [menu(i, 60) for i in range(1, 21)] + [menu(21, 1, True), menu(22, 5, scan="interlaced")]
+        p.nav.nodes = [model.NavNode("menu", menu=m.id) for m in p.menus]
+        return build.estimate(p), p
+    e, p = plans(10)
+    k = {x.id: x.video_kbps for x in e.plans}
+    assert k["m001"] > 0.9 * k["t001"]                                      # plenty of room: both at the console's limit
+    x, _ = plans(10, fill_disc=False)
+    assert {q.id: q.video_kbps for q in x.plans}["m001"] < k["m001"]
+    assert {x.id: x.deinterlace for x in e.plans}["m022"] == "bwdif" and k["m021"] == 0
+    assert [plan.menu_plan(p, m)[2] for m in p.menus][:20] == [k["m001"]] * 20
+    e, p = plans(100, profile="balanced")
+    k2 = {x.id: x.video_kbps for x in e.plans}
+    assert k2["m001"] <= k["m001"] and max(e.disc_bytes) <= e.capacity_bytes
+    without = plan.solve(p, plan.table_items(p), sum(plan.menu_plan(p, m, 0.0)[3] + 8192 for m in p.menus) + plan.RESERVE + plan.player_size())
+    assert abs(k2["t001"] - without.kbps[0]) <= 5                              # the film never pays for better menus
+
+
+def test_room_on_one_disc_is_not_lost():
+    """Titles that must stay whole fill the discs differently: the ones with room around them get more."""
+    e = build.estimate(film(45, 7, output="cdi", profile="quality"))
+    k = {x.id: x.video_kbps for x in e.plans}
+    assert e.discs == 3 and len(set(k.values())) > 1 and min(e.disc_fill) > 0.98 and max(e.disc_fill) <= 0.995, (e.disc_fill, k)
+    assert_full(e)
+
+
+def test_unused_bitrate_goes_to_the_others():
+    p = film(40, 3, output="cdi", profile="content")
+    items = plan.table_items(p)
+    a = plan.solve(p, items, plan.RESERVE)
+    assert plan.share_rest(p, items, a, a.kbps) is None                      # everybody used it
+    b = plan.share_rest(p, items, a, [a.kbps[0] // 3, *a.kbps[1:]])
+    assert b.kbps[0] == a.kbps[0] and b.kbps[1] > 1.1 * a.kbps[1] and (b.sizes, b.rate, b.discs) == (a.sizes, a.rate, a.discs)
+    assert a.used[0] * 0.98 < b.used[0] <= plan.capacity("cdi", 80) - plan.RESERVE
+
+
+def test_user_bitrate_and_set_size():
+    e = build.estimate(film(24, video_kbps=700))
+    assert e.plans[0].video_kbps == 700 and any("you set the picture bitrate" in c for c in e.compromises)
+    e = build.estimate(film(700, 3, 1, output="cdi", profile="quality"))    # would need far more than nine discs at the best rate
+    assert not e.fits and "9 discs" in e.warnings[0] or e.fits and e.discs <= 9 and any("lowered" in c for c in e.compromises)
+    e = build.estimate(film(700, 9, 8, output="cdi", profile="quality"))
+    assert not e.fits and "9 discs" in e.warnings[0] and e.discs == 9
+
+
+def test_losses_are_said_before_the_build():
+    p = film(20, 4)
+    cells = [model.Cell(k * 100, k * 100 + 99, 400000) for k in range(6)]
+    for t, c in zip(p.titles, (cells, cells[:3], cells[3:], cells[:3])):    # play all, two episodes, the first one again
+        t.cells, t.duration_ms = c, 400000 * len(c)
+    p.nav.notes = ["Title 9 has no picture and was left out."]
+    e = build.estimate(p)
+    said = [w for w in e.warnings if "repeats material" in w]
+    assert len(said) == 2 and said[0].startswith('"Title 1" repeats material of "Title 2" and "Title 3"') and said[1].startswith('"Title 4" repeats')
+    assert "Title 9 has no picture and was left out." in e.warnings
+    assert any("Picture converted from 720x576 to" in c for c in e.compromises)
+    p.build.titles["t001"].include = p.build.titles["t004"].include = False
+    assert not any("repeats material" in w for w in build.estimate(p).warnings)
+    assert plan.below_plan("X", 1000, 990) is None and "990" not in plan.below_plan("X", 1000, 500)
+
+
+def test_old_project_files_load():
+    d = json.loads(film(5).to_json())
+    del d["build"]["fill_disc"]
+    assert model.Project.from_json(json.dumps(d)).build.fill_disc is True
 
 
 def test_estimate_limits():
@@ -213,9 +310,11 @@ def test_pack_cuts_at_chapters():
     ch = np.zeros(100, bool)
     ch[[0, 30, 55, 80]] = True
     parts, used, inside = plan.pack([size, np.full(5, 10)], [ch, ch[:5]], 600)
-    assert parts == [[(0, 55, 1), (55, 100, 2)], [(0, 5, 1)]] and used == [600, 450] and inside == 0
+    assert parts == [[(0, 55, 1), (55, 100, 2)], [(0, 5, 2)]] and used == [550, 500] and inside == 0        # as even as chapters allow
     parts, used, inside = plan.pack([size], [np.arange(100) == 0], 600)
-    assert parts == [[(0, 60, 1), (60, 100, 2)]] and inside == 1
+    assert parts == [[(0, 50, 1), (50, 100, 2)]] and inside == 1
+    parts, used, _ = plan.pack([np.full(n, 10) for n in (30, 30, 50, 50)], [np.zeros(n, bool) for n in (30, 30, 50, 50)], 800)
+    assert len(used) == 2 and all(len(p) == 1 for p in parts)                   # needs the large ones first
     assert plan.pack([size], [ch], 600, 1) is None
 
 
@@ -244,6 +343,7 @@ def dvd(tmp_path_factory):
                                     N("menu", menu="m002", targets=[4]), N("menu", menu="m003", next=0),
                                     N("menu", menu="m004", targets=[2])])
     p.default_choices()
+    p.build.fill_disc = False                                 # no 1 GB images in tests
     return p
 
 
@@ -283,7 +383,7 @@ def test_cancel_and_resume(dvd, player, tmp_path, monkeypatch):
     real = tools.run
     monkeypatch.setattr(tools, "run", lambda args, **k: (runs.append([str(a) for a in args]), real(args, **k))[1])
     with pytest.raises(build.Cancelled):
-        build.build(p, tmp_path / "w", lambda f, m: ev.set() if "converting audio" in m else None, ev)
+        build.build(p, tmp_path / "w", lambda f, m: ev.set() if "writing the stream" in m else None, ev)
     assert not list((tmp_path / "out").rglob("*.gdi"))
     t = [x for x in threading.enumerate() if x.name.startswith("ThreadPool") and x.is_alive()]
     assert not t
@@ -304,10 +404,10 @@ def test_two_discs(dvd, player, tmp_path, monkeypatch):
     small = build.build(p, tmp_path / "w0").actual_bytes[0] + (512 << 10) - 300_000        # a little too small for one disc
     guess = plan.menu_overhead(p)[0]                                    # the estimate for these tiny menus is more than such a disc holds
     monkeypatch.setattr(plan, "menu_overhead", lambda q: (guess, 700_000))
-    monkeypatch.setattr(plan, "RESERVE", 512 << 10)
     monkeypatch.setattr(plan, "RESERVE", 64 << 10)
     for m in (plan, image):
         monkeypatch.setattr(m, "capacity", lambda *a: small)
+    monkeypatch.setattr(plan.picture, "ACCEPTABLE", 200)                # the picture is never good enough for one disc
     r = build.build(p, tmp_path / "w")
     assert r.ok, ok(r.checks)
     assert len(r.images) == 2

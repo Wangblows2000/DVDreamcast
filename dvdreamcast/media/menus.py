@@ -31,22 +31,26 @@ def convert(iso, menu, number: int, size, fps: Fraction, kbps: int, work: Path, 
     m1v, what = tmp(".m1v"), []
     has_audio = menu.has_audio and bool(menu.audio)
     W, H = size
+    # the frame a loop goes back to (an intro plays once): the player can enter the stream there only if a chunk begins with it
+    again = lambda: min(frames - 1, max(0, round(tl.map_ms(menu.loop_start_ms) / 1000 * fps))) if menu.loops and menu.loop_start_ms > 0 else 0
     if menu.still:
         png = tmp(".png")
         _still(iso, tl, menu, png, cancel)
         # with sound the picture must last as long as the sound; repeated pictures cost almost nothing
         fps = Fraction(5) if has_audio else encset.STILL_FPS
         frames = max(1, round(tl.seconds * 5)) if has_audio else 1
+        loop = again()
         tools.run(["-loop", 1, "-framerate", fps.numerator, "-i", png, "-vf",
                    f"scale={W}:{H}:flags=lanczos+accurate_rnd+full_chroma_int:{encset.SCALE_COLOUR},{encset.TAIL}",
                    "-frames:v", frames, "-c:v", "mpeg1video", "-strict", -1, "-g", 5, "-bf", 0, "-flags", "+cgop", "-sc_threshold",
-                   1000000000, "-qscale:v", 2, "-mbd", "rd", "-trellis", 2, "-f", "mpeg1video", m1v], cancel=cancel)
+                   1000000000, *(["-force_key_frames", f"expr:eq(n,{loop})"] if loop else []), "-qscale:v", 2, "-mbd", "rd", "-trellis", 2, "-f", "mpeg1video", m1v], cancel=cancel)
         what.append("still picture")
     else:
         v = menu.video
         fl, fps, _, _ = video.field_filters(v.scan, v.film_fps, Fraction(v.fps_num, v.fps_den), source.picture_flags(iso, tl), deint)
         frames = max(1, round(tl.seconds * fps))
-        video.encode(iso, tl, video.VideoSpec(W, H, fps, frames, kbps, v.aspect, fl), v.standard, m1v, progress, cancel)
+        loop = again()
+        video.encode(iso, tl, video.VideoSpec(W, H, fps, frames, kbps, v.aspect, fl, [loop] if loop else []), v.standard, m1v, progress, cancel)
         what.append(f"moving background {W}x{H}")
     tracks = []
     if has_audio:
@@ -58,14 +62,15 @@ def convert(iso, menu, number: int, size, fps: Fraction, kbps: int, work: Path, 
         tracks = [adpcm.blocks_of_wav(w, ch)]
         what.append("with sound" + (f" (first of {len(menu.audio)} tracks)" if len(menu.audio) > 1 else ""))
     dcv.write(out, m1v, width=W, height=H, fps_num=fps.numerator, fps_den=fps.denominator, aspect=int(menu.video.aspect == "16:9"),
-              project_id=project_id, audio=tracks, audio_rate=44100 if tracks else 0, cancel=cancel)
+              project_id=project_id, audio=tracks, audio_rate=44100 if tracks else 0,
+              chapter_frames=(loop,) if loop else (), cancel=cancel)
     n = len(menu.buttons)
     shown = sum(any(x is not None for x in b) for b in buttons)
     what.append(f"{n} button{'' if n == 1 else 's'}" + ("" if shown == n else f", {n - shown} without visible highlight"))
     if menu.loops and (not menu.still or has_audio):
-        what.append("loops")
+        what.append("loops" + (f" from {loop / fps:.1f} s, the part before plays once" if loop else ""))
     if menu.still_ms:
         what.append(f"waits {menu.still_ms / 1000:g} s")
     # a still without sound has one picture; for the timing it lasts as long as on the DVD
     dur = round(frames * 1000 / fps) if frames > 1 else round(tl.seconds * 1000)
-    return manifest.MenuFacts(menu.id, number, dur, overlay, buttons), f"{menu.name or menu.id}: " + ", ".join(what)
+    return manifest.MenuFacts(menu.id, number, dur, overlay, buttons, round(loop * 1000 / fps)), f"{menu.name or menu.id}: " + ", ".join(what)

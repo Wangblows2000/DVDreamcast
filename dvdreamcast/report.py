@@ -13,7 +13,7 @@ LANGS = {"ar": "Arabic", "bg": "Bulgarian", "cs": "Czech", "da": "Danish", "de":
          "pl": "Polish", "pt": "Portuguese", "ro": "Romanian", "ru": "Russian", "sk": "Slovak", "sl": "Slovenian",
          "sr": "Serbian", "sv": "Swedish", "th": "Thai", "tr": "Turkish", "uk": "Ukrainian", "zh": "Chinese"}
 CODECS = {"ac3": "Dolby Digital (AC3)", "dts": "DTS", "lpcm": "Uncompressed (LPCM)", "mp2": "MPEG audio (MP2)"}
-PROFILES = {"quality": "Best picture", "balanced": "Balanced", "content": "Fit more on a disc"}
+PROFILES = {"quality": "Maximum quality", "balanced": "Balanced", "content": "Maximum content"}
 
 
 def size_text(n: int) -> str:
@@ -57,6 +57,8 @@ def track_label(t) -> str:
         s += " (commentary)"
     if getattr(t, "forced_only", False):
         s += " (forced only)"
+    elif getattr(t, "has_forced", False):
+        s += " (contains forced lines)"
     return s
 
 
@@ -139,6 +141,9 @@ def _sections(project, result) -> list[dict]:
                  _row("Video format", v.codec), _row("Film frame rate content", "yes" if v.film_fps else "no")]
         if v.letterboxed_source:
             tech.append(_row("Black bars", "The source picture already contains letterbox bars."))
+        if len(p.titles) > 1:
+            tech += [_row(t.name, f"{t.video.standard}, {t.video.width} x {t.video.height}, {fps_text(t.video.fps_num, t.video.fps_den)}, "
+                          f"{t.video.aspect}, {t.video.scan}") for t in p.titles]
     tech += [_row("Note", x) for x in p.source.notes]
     sec("Your DVD", rows, tech, "Picture figures are those of the longest title.")
 
@@ -149,8 +154,9 @@ def _sections(project, result) -> list[dict]:
     tech = []
     for pl in r.plans:
         how = f"{pl.width} x {pl.height}, {fps_text(pl.fps_num, pl.fps_den)}"
-        if pl.letterboxed_on_4_3:
-            how += ", widescreen shown with black bars on a 4:3 TV"
+        how += ("; 16:9, shown as 640 x 360 with black bars added by the player on a 4:3 TV, full screen on a 16:9 TV (player setting); "
+                "no bars are stored in the picture") if pl.letterboxed_on_4_3 else \
+            "; 4:3, shown as 640 x 480, full screen on a 4:3 TV, with bars at the sides on a 16:9 TV (player setting)"
         d = {"bwdif": "deinterlaced (bwdif)", "ivtc": "original film frames restored (inverse telecine)",
              "none": "no deinterlacing"}.get(pl.deinterlace, pl.deinterlace)
         rows.append(_row(pl.name or names.get(pl.id, pl.id), f"{how}; {d}", "converted"))
@@ -196,7 +202,9 @@ def _sections(project, result) -> list[dict]:
         elif t.id in plans:
             rows.append(_row(f"{what}: {t.name}", info, "converted"))
             if len(t.chapters) > 1 and r.ok:
-                rows.append(_row(f"Chapters of {t.name}", f"{len(t.chapters)} chapter points in the player", "reconstructed"))
+                n = getattr(plans[t.id], "chapters", 0) or len(t.chapters)
+                rows.append(_row(f"Chapters of {t.name}", (f"{n} of " if n != len(t.chapters) else "")
+                                 + f"{len(t.chapters)} chapter points in the player", "reconstructed"))
         else:
             rows.append(_row(f"{what}: {t.name}", "The build did not report this title.", "unsupported"))
     rebuilt = list(r.menus_reconstructed)
@@ -217,7 +225,7 @@ def _sections(project, result) -> list[dict]:
     rows += [_row("Left out", s, "removed") for s in dict.fromkeys(r.removed + est.removed)]
     rows += [_row("Not supported", s, "unsupported") for s in r.unsupported]
     rows += [_row("Menu behaviour", s, "modified") for s in p.nav.notes]
-    rows += [_row("Warning", s) for s in est.warnings]
+    rows += [_row("Warning", s) for s in est.warnings if s not in p.nav.notes]
     sec("What was kept and what changed", rows)
 
     # ---- disc and build
@@ -226,11 +234,26 @@ def _sections(project, result) -> list[dict]:
             _row("Space per disc", size_text(est.capacity_bytes)),
             _row("Size estimated before building", size_text(est.total_bytes)),
             _row("Size built", size_text(actual) if r.actual_bytes else "not reported")]
-    rows += [_row(f"Disc {i}", size_text(b) + (f" of {size_text(est.capacity_bytes)} "
-                  f"({100 * b / est.capacity_bytes:.0f} %)" if est.capacity_bytes else ""))
-             for i, b in enumerate(r.actual_bytes, 1)]
+    filler = getattr(r, "filler_bytes", None) or [0] * len(r.actual_bytes)
+    cap = est.capacity_bytes
+    for i, (b, f) in enumerate(zip(r.actual_bytes, filler), 1):
+        s = f"{size_text(b)} of content"
+        if cap:
+            s += f" ({100 * b / cap:.1f} % of {size_text(cap)})"
+            s += f" + {size_text(f)} of filler = {100 * (b + f) / cap:.1f} % of the disc is used" if f >= 0.001 * cap else \
+                "; the disc is full" if b >= 0.995 * cap else "; the rest is unused"
+        rows.append(_row(f"Disc {i}", s))
     rows.append(_row("Build time", span_text(r.seconds) if r.seconds else "not reported"))
     rows += [_row("Image file", PureWindowsPath(i).name) for i in r.images]
+    n = len(r.actual_bytes) or est.discs
+    if n > 1:
+        rows.append(_row("Disc changes", f"This set is split over {n} discs. The player asks for the right disc."))
+    ids = {t.id for t in p.titles}
+    for i in range(1, n + 1):
+        on = [x.name + (f" (part {x.discs.index(i) + 1} of {len(x.discs)})" if len(x.discs) > 1 else "")
+              for x in r.plans if x.id in ids and i in x.discs]
+        if on:
+            rows.append(_row(f"On disc {i}", ", ".join(on)))
     rows += [_row(c.name, ("Passed" if c.ok else {"error": "Failed", "warning": "Warning"}.get(c.level, "Note"))
                   + (f": {c.detail}" if c.detail else "")) for c in r.checks]
     tech = [_row("Log file", r.log_path)] if r.log_path else []

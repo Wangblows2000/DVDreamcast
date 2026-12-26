@@ -81,6 +81,19 @@ def index_m1v(path) -> list[Gop]:
     return gops
 
 
+def quantiser(path, gops: list[Gop], samples: int = 2000) -> float:
+    """Average quantiser (1 finest .. 31 coarsest) at the start of evenly spread I and P pictures. Close to the encoder's lower
+    limit (2) the pictures cannot use more data; B pictures are always a little coarser."""
+    pics = [p[0] for g in gops for p in g.pics if p[1] != 3]
+    out = []
+    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        for o in pics[::max(1, len(pics) // samples)]:
+            k = m.find(b"\0\0\1\x01", o, o + 4096)            # first slice; its header begins with the quantiser
+            if k >= 0:
+                out.append(m[k + 4] >> 3)
+    return sum(out) / len(out) if out else 31.0
+
+
 def plan_chunks(gops: list[Gop], fps: float, cuts=()) -> list[list[Gop]]:
     """Group whole GOPs into chunks; a chunk also starts at every frame number in cuts (chapters)."""
     cuts, out = set(cuts), []
