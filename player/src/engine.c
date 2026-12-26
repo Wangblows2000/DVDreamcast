@@ -15,6 +15,8 @@
 #define NSLOT 6
 #define MAXPART 32
 #define SLOT_W 640
+#define REST_FREE (1536 * 1024)                        /* full ring: the drive rests until this much is free, */
+#define REST_SEC 4                                     /* but never with less than this buffered */
 #define SLOT_H 480
 
 typedef struct { char name[24]; uint32_t lba; int part; dcv_header h; dcv_index *idx; } dcv;
@@ -49,7 +51,7 @@ static int rp, rk, start_ms; static int64_t rbase;      /* reader: part, next ch
 static int state, audio, sub, need_disc, scan_speed;
 static bool want_pause, pre_init, dirty;
 static int64_t clk, start_t; static double sm; static uint32_t sm_field;
-static double scan_ms; static uint64_t scan_time, scan_shown, stats_at;
+static double scan_ms; static uint64_t scan_time, scan_shown, scan_began, stats_at; static int scan_pics;
 static uint8_t *work;
 static struct { unsigned shown, late, dropped, underruns, n, dn; double av, avmax, dec, decmax; } st;
 typedef struct { bool used; uint32_t id, start, end; int track, x, y, w, h; tex t; } subtex;
@@ -165,8 +167,9 @@ static bool has_room(void) {                               /* mx held: can the n
     if (qh - qt >= NQ - 2) return false;
     if (rk < 0 || !src.part[rp]) return true;
     if (src.cached) return qh - qt < 4 || q[(qh - 1) % NQ].t1 - pub_clk < 6 * rate;   /* no need to run far ahead */
-    const dcv_index *x = src.part[rp]->idx + rk;
-    return ring_room((x[1].sector - x[0].sector) * 2048, &off);
+    const dcv_index *x = src.part[rp]->idx + rk; uint32_t len = (x[1].sector - x[0].sector) * 2048;
+    if (rfull && src.title && qh != qt && q[(qh - 1) % NQ].t1 - pub_clk > REST_SEC * rate && (qh - qt > NQ - 12 || !ring_room(len + REST_FREE, &off))) return false;
+    return ring_room(len, &off);
 }
 
 static void stream_step(void) {
@@ -270,7 +273,7 @@ static void scan_step(void) {                              /* read the I picture
 }
 
 static void *reader(void *arg) {
-    (void)arg;
+    (void)arg; uint64_t polled = 0;
     mutex_lock(&mx);
     for (;;) {
         bool room = rmode == R_STREAM && !eos && !rerr && has_room();
@@ -281,8 +284,9 @@ static void *reader(void *arg) {
             mutex_lock(&mx); rbusy = false; cond_broadcast(&cv);
             continue;
         }
-        if (cond_wait_timed(&cv, &mx, 300) < 0) {          /* idle: watch the lid */
-            mutex_unlock(&mx); bool ok = disc_poll(); mutex_lock(&mx);
+        cond_wait_timed(&cv, &mx, 300);
+        if (now_ms() - polled >= 300) {                    /* idle: watch the lid (other threads wake this one all the time) */
+            polled = now_ms(); mutex_unlock(&mx); bool ok = disc_poll(); mutex_lock(&mx);
             if (!ok && !rerr) { rerr = D_CHANGED; strcpy(rmsg, disc_strerror(D_CHANGED)); }
         }
     }
@@ -362,16 +366,22 @@ static void subs_clear(void) { for (int i = 0; i < COUNT(subs); i++) { tex_free(
 
 static void flush(void) {                                  /* stop reader and decoder, empty all queues; the shown picture stays */
     mutex_lock(&mx);
-    rmode = R_IDLE; cond_broadcast(&cv);
+    rmode = R_IDLE; disc_cancel = true; cond_broadcast(&cv);
     while (rbusy || dbusy) cond_wait(&cv, &mx);
+    disc_cancel = false;
     qh = qt = 0; ring_wr = 0; eos = ready = rfull = scan_job = pub_run = false; rerr = 0; dreset = true; scan_req = -1; src.nloaded = 0; scan_last = -1;
     for (int i = 0; i < NSLOT; i++) { if (sl[i].st != S_SHOWN && sl[i].st != S_COOL) sl[i].st = S_FREE; sl[i].t = -1e15; sl[i].len = 0; }
     mutex_unlock(&mx);
 }
+static void scan_done(void) {
+    if (scan_speed) logf_("scan shown %d in %d ms", scan_pics, (int)(now_ms() - scan_began));
+    scan_speed = 0;
+}
 static void start_at(int ms, bool paused) {
+    scan_done();
     if (aud_running()) aud_stop();
     flush(); subs_clear();
-    want_pause = paused; pre_init = false; scan_speed = 0;
+    want_pause = paused; pre_init = false;
     if (src.title) {
         int k = ms2part(ms), disc = M.part[M.title[src.idx].first_part + k].disc;
         if (disc != M.h->disc_index) { need_disc = disc; scan_ms = ms; state = E_NEEDDISC; return; }
@@ -396,6 +406,7 @@ void eng_init(void) {
     thd_create_ex(&a, decoder, NULL);
 }
 void eng_close(void) {
+    scan_done();
     if (aud_running()) aud_stop();
     flush(); subs_clear();
     for (int i = 0; i < src.nparts; i++) if (src.part[i]) { free(src.part[i]->idx); free(src.part[i]); }
@@ -430,9 +441,9 @@ static void pump(int64_t now, int blocks) {
     while (blocks > 0 && aud_end() < limit) {
         int64_t w = aud_end(), to = 0; const entry *e = NULL, *prev = NULL; const uint8_t *data = NULL; int ch = 1, skip = 0;
         mutex_lock(&mx);
-        for (unsigned i = qt; i != qh && q[i % NQ].t0 <= w; i++) { prev = e; e = &q[i % NQ]; }
+        unsigned i = qt; for (; i != qh && q[i % NQ].t0 <= w; i++) { prev = e; e = &q[i % NQ]; }
         if (!e || w >= e->t1) {                            /* no chunk for this time (yet) */
-            if (!e && qt != qh) to = q[qt % NQ].t0;        /* just before the first one */
+            if (i != qh) to = q[i % NQ].t0;                /* before the first one, or a damaged chunk was left out: silence */
             else if (eos) to = limit;                      /* silence after the end */
         } else {
             to = e->t1;
@@ -474,7 +485,7 @@ static void present(double t, bool count) {                /* choose the newest 
     if (wake) cond_broadcast(&cv);
     mutex_unlock(&mx);
     if (!best) return;
-    dirty = true;
+    dirty = true; scan_pics++;
     if (count) {
         double field = rate / gfx_hz, d = t - field / 2 - best->t, ms = fabs(d) * 1000 / rate;
         st.shown++; st.late += d > field * 1.1; st.av += ms; st.n++; if (ms > st.avmax) st.avmax = ms;
@@ -558,7 +569,7 @@ void eng_frame(void) {
         present(start_t + field / 2, false);
         subs_update();
         int need = src.title ? rate * 4 / 5 : rate / 2;
-        if ((pic && n >= 3) || alldec)
+        if ((pic && n >= 3) || n >= 4 || alldec)           /* 4 pictures and none for start_t: it lies in a damaged chunk */
             if ((have - start_t >= need || eos || full) && aud_end() - start_t >= rate / 4) {
                 sm = start_t; sm_field = gfx_fields;
                 if (want_pause) { state = E_PAUSED; break; }
@@ -590,7 +601,7 @@ void eng_frame(void) {
         uint64_t t = now_ms(); int dur = src.title ? M.title[src.idx].duration_ms : 0;
         scan_ms += (double)(t - scan_time) * scan_speed; scan_time = t;
         if (scan_ms <= 0) { start_at(0, false); break; }
-        if (scan_ms >= dur) { scan_ms = dur; flush(); clk = eos_t = ms2t(dur); scan_speed = 0; state = E_ENDED; break; }
+        if (scan_ms >= dur) { scan_ms = dur; flush(); clk = eos_t = ms2t(dur); scan_done(); state = E_ENDED; break; }
         if (M.part[M.title[src.idx].first_part + ms2part(scan_ms)].disc != M.h->disc_index) { start_at(scan_ms, false); break; }
         if (scan_req < 0 && t - scan_shown >= 190) {
             scan_shown = t; mutex_lock(&mx); scan_req = scan_ms; cond_broadcast(&cv); mutex_unlock(&mx);
@@ -645,7 +656,7 @@ void eng_scan(int speed) {
     if (state != E_SCAN) {
         int ms = eng_ms();
         if (aud_running()) aud_stop();
-        flush(); subs_clear(); scan_ms = ms; scan_time = now_ms(); scan_shown = 0; state = E_SCAN;
+        flush(); subs_clear(); scan_ms = ms; scan_time = scan_began = now_ms(); scan_shown = 0; scan_pics = 0; state = E_SCAN;
         mutex_lock(&mx); rmode = R_SCAN; mutex_unlock(&mx);
     }
     scan_speed = speed;

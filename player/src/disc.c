@@ -5,6 +5,8 @@
 
 static dfile *dir; static int ndir;
 static volatile bool lost;
+volatile bool disc_cancel;
+static bool lid(void);
 static mutex_t io = MUTEX_INITIALIZER;
 #ifdef DVDC_TEST_SWAP                                   /* test build: a second "disc" inside the same image, see tests/ */
 volatile uint32_t dvdc_test_disc __attribute__((used)) = 0;     /* 0 normal, 1 lid open, 2 the *.D2 files are the disc */
@@ -20,12 +22,13 @@ static int read_locked(void *buf, uint32_t lba, uint32_t n) {
     for (int t = 0; t < 6; t++) {
         /* DMA; the last tries use PIO, which some worn drives and swapped mechanisms take better */
         e = cdrom_read_sectors_ex(buf, lba + 150, n, t < 4);
-        if (e == ERR_OK || e == ERR_NO_DISC || e == ERR_DISC_CHG) break;
-        int st; cdrom_get_status(&st, NULL);
+        if (e == ERR_OK || e == ERR_DISC_CHG) break;     /* ERR_NO_DISC may also be a drive that spins up: ask it */
+        int st = -1; cdrom_get_status(&st, NULL);
         if (st == CD_STATUS_OPEN || st == CD_STATUS_NO_DISC) { e = ERR_NO_DISC; break; }
+        if (disc_cancel) break;
         logf_("read retry %d sector %lu", t + 1, (unsigned long)lba);
         if (t >= 2) cdrom_reinit();
-        thd_sleep(30 << t);
+        for (int i = 0; i < 3 << t && !disc_cancel; i++) thd_sleep(10);
     }
     return classify(e);
 }
@@ -43,11 +46,11 @@ static int mount_locked(void) {
     int st = 0, type = 0, e = D_READ; cd_toc_t toc;
     for (int t = 0; t < 5; t++) {
         if ((e = classify(cdrom_reinit())) == D_OK) break;
-        if (e == D_NODISC) return e;
+        if (e == D_NODISC && lid()) return e;           /* else not ready yet */
         thd_sleep(300);
     }
     if (e != D_OK) return e;
-    cdrom_get_status(&st, &type);
+    for (int t = 0; t < 20 && (cdrom_get_status(&st, &type) != ERR_OK || type < 0); t++) thd_sleep(50);
     uint32_t base = 45000;                              /* GD-ROM: the high density area always starts here */
     if (type != CD_GDROM) {
         if ((e = classify(cdrom_read_toc(&toc, false))) != D_OK) return e;

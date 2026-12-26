@@ -25,6 +25,7 @@ int  disc_mount(void);                                     /* (re)initialise the
 const dfile *disc_find(const char *name);
 int  disc_read(void *buf, uint32_t lba, uint32_t sectors); /* 32-byte aligned; retries inside; any thread */
 int  disc_load(const char *name, void **data, uint32_t *size, uint32_t limit);   /* malloc'd; D_FORMAT = missing/too big */
+extern volatile bool disc_cancel;                          /* the reader is to stop: no more retries */
 bool disc_poll(void);                                      /* false once the lid was opened or the disc removed */
 bool disc_lost(void);
 bool disc_present(void);                                   /* a readable disc is in the drive (after a removal) */
@@ -47,6 +48,7 @@ typedef struct { float x, y, w, h; } rectf;
 void gfx_init(bool hz50);
 void gfx_shutdown(void);
 extern mutex_t gfx_ta;                                    /* yuvrow.c: scene submission against YUV conversion */
+extern volatile bool gfx_ta_want;                         /* set while the main thread waits for it: the decoder lets it through */
 extern float gfx_hz;                                       /* real field rate */
 void gfx_wait_vblank(void);
 extern volatile uint32_t gfx_fields;

@@ -14,6 +14,8 @@ static uint64_t banks;                                 /* used 16-entry palette 
 static struct { pvr_ptr_t p; int bank; uint32_t when; } dead[96];
 static uint32_t spread[1024];                          /* bits of n moved to the even positions */
 static uint8_t *scratch;                               /* 1024 x 512 at 4 bpp */
+static uint32_t started = ~0u;                         /* field in which the last render began */
+static void ta_lock(void) { gfx_ta_want = true; mutex_lock(&gfx_ta); gfx_ta_want = false; }
 
 static void on_vblank(uint32_t c, void *d) {
     (void)c; (void)d; gfx_fields++;
@@ -63,11 +65,16 @@ bool tex_load(tex *t, const void *dci, uint32_t size) {
         }
     }
 stop:
-    reap(false);
-    int bank = 0; while (bank < 64 && banks >> bank & 1) bank++;
-    if (bank == 64) return false;
-    if (!(t->vram = pvr_mem_malloc(ALIGN32(bytes)))) return false;
-    pvr_txr_load(scratch, t->vram, ALIGN32(bytes));
+    int bank;
+    for (;;) {                                         /* full: wait for textures that were freed in the last fields */
+        reap(false);
+        for (bank = 0; bank < 64 && banks >> bank & 1; bank++) ;
+        if (bank < 64 && (t->vram = pvr_mem_malloc(ALIGN32(bytes)))) break;
+        int i = 0; while (i < COUNT(dead) && !dead[i].p) i++;
+        if (i == COUNT(dead)) return false;
+        thd_sleep(10);
+    }
+    ta_lock(); pvr_txr_load(scratch, t->vram, ALIGN32(bytes)); mutex_unlock(&gfx_ta);
     banks |= 1ull << bank;
     for (int i = 0; i < 16; i++) pvr_set_pal_entry(bank * 16 + i, i ? b.palette[i] : 0);
     t->w = b.w; t->h = b.h; t->tw = tw; t->th = th; t->bank = bank;
@@ -88,6 +95,8 @@ void gfx_init(bool hz50) {
     }
     can50 = cable != CT_VGA; hz50 = hz50 && can50;
     vid_set_mode(cable == CT_VGA ? DM_640x480_VGA : hz50 ? DM_640x480_PAL_IL : DM_640x480_NTSC_IL, PM_RGB565);
+    /* KOS' PAL mode has the vblank interrupt of NTSC (line 260), but its picture ends at line 285: flip after it */
+    if (hz50) PVR_SET(PVR_VPOS_IRQ, 21 << 16 | 288);
     gfx_hz = hz50 ? 50.0f : 59.94f;
     pvr_init_params_t p = { .opb_sizes = { PVR_BINSIZE_8, 0, PVR_BINSIZE_32, 0, 0 }, .vertex_buf_size = 160 * 1024,
         .dma_enabled = false, .fsaa_enabled = false, .autosort_disabled = true, .opb_overflow_count = 2 };
@@ -104,14 +113,16 @@ void gfx_shutdown(void) {
 }
 
 bool gfx_begin(void) {
-    if (pvr_check_ready() < 0) return false;
+    /* KOS starts a render only when the one before was flipped at a vblank. In the same field gfx_end() would wait for that with
+     * gfx_ta held, and the decoder would never get it */
+    if (pvr_check_ready() < 0 || gfx_fields == started) return false;
     reap(false);
-    mutex_lock(&gfx_ta);
+    ta_lock();
     pvr_scene_begin(); pvr_list_begin(PVR_LIST_OP_POLY); zpos = 1; hdr_solid = false;
     return true;
 }
 void gfx_overlays(void) { pvr_list_finish(); pvr_list_begin(PVR_LIST_TR_POLY); }
-void gfx_end(void) { pvr_list_finish(); pvr_scene_finish(); pvr_wait_ready(); mutex_unlock(&gfx_ta); }   /* ready = the render runs */
+void gfx_end(void) { pvr_list_finish(); pvr_scene_finish(); pvr_wait_ready(); started = gfx_fields; mutex_unlock(&gfx_ta); }   /* ready = the render runs */
 
 static void quad(float x, float y, float w, float h, float u0, float v0, float u1, float v1, uint32_t c0, uint32_t c1) {
     pvr_vertex_t v[4] = {

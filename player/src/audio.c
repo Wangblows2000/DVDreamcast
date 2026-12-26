@@ -84,12 +84,12 @@ int64_t aud_pos(void) {
 }
 int64_t aud_stop(void) {
     if (!run) return last;
-    int64_t a = aud_pos() + 384;
+    int64_t a = aud_pos() + rate / 50;                 /* the ARM driver updates the position every 11 ms only */
     for (int c = 0; c < 2; c++) for (int k = 0; k < FADE + 4096; k++) {
-        int16_t *p = &sh[c][(a - base + k) & MASK]; *p = k < FADE ? *p * (FADE - k) / FADE : 0;
+        int16_t *p = &sh[c][(a - base + k) & MASK]; *p = k < FADE && a + k < wpos ? *p * (FADE - k) / FADE : 0;
     }
     upload(a, a + FADE + 4096);
-    for (int i = 0; i < 40 && aud_pos() < a + FADE; i++) thd_sleep(1);
+    for (int i = 0; i < 80 && aud_pos() < a + FADE; i++) thd_sleep(1);
     snd_sh4_to_aica_stop();
     chan_cmd(0, AICA_CH_CMD_STOP, 0); chan_cmd(1, AICA_CH_CMD_STOP, 1);
     snd_sh4_to_aica_start(); drain();

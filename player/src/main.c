@@ -229,7 +229,7 @@ static void menu_enter(int node) {
     b = n->b == 0xFFFFFFFE ? (menu < COUNT(last_btn) ? last_btn[menu] : 0) : (int)n->b;
     if (b < 0 || b >= m->button_count) b = 0;
     menu_leave(); over = O_NONE; info = false;
-    if (aud_running()) eng_pause(true);
+    eng_close();                                                        /* the reader must not compete for the drive; the picture stays */
     dci_prepare(m);
     U.menu = menu; U.node = node; U.normal = calloc(m->button_count + 1, sizeof(tex));
     img(&U.overlay, m->overlay);
@@ -617,7 +617,7 @@ static void boot(void) {                                                /* a dis
         if (e == D_OK && manifest_load(err, sizeof err)) break;
         if (e != D_OK) snprintf(err, sizeof err, "%s", disc_strerror(e));
         logf_("error %s", err);
-        ask(e == D_NODISC || e == D_CHANGED ? "No disc" : "This disc cannot be played", err, again, 1, e == D_NODISC || e == D_CHANGED ? 3000 : 0);
+        ask(e == D_NODISC || e == D_CHANGED ? "No disc" : "Cannot play this disc", err, again, 1, e == D_NODISC || e == D_CHANGED ? 3000 : 0);
     }
     if (M.h->disc_count > 1) logf_("disc %d of %d", M.h->disc_index, M.h->disc_count);
     apply_display();

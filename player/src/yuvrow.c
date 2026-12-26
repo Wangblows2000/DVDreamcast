@@ -2,9 +2,11 @@
  * top of the texture again). A picture takes many milliseconds to decode straight into the converter, a scene must go out at
  * its vblank, so they cannot simply exclude each other. Instead every macroblock row becomes a conversion of its own, under
  * a lock that the scene holds until its render has started: the scene waits for one row at most (about 1 ms).
+ * A KOS mutex does not hand over: without the thd_pass() the decoder would take it again before the main thread runs.
  * Done by wrapping the calls of m1v_decode_to at link time (-Wl,--wrap, see the Makefile); yuv.c stays as it is. */
 #include "player.h"
 mutex_t gfx_ta = MUTEX_INITIALIZER;
+volatile bool gfx_ta_want;
 void __real_yuv_begin(void *vram, int w, int h);
 void __real_yuv_mbs(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int ystride, int cstride, int n);
 void __real_yuv_end(void);
@@ -22,6 +24,7 @@ void __wrap_yuv_mbs(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int 
 void __wrap_yuv_row_end(void) {
     if (!open_) return;
     __real_yuv_end(); open_ = false; mutex_unlock(&gfx_ta);
+    if (gfx_ta_want) thd_pass();
     row += yuv_tex_bytes(width, 16);
 }
 void __wrap_yuv_end(void) { __wrap_yuv_row_end(); }
