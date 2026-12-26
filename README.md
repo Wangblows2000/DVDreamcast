@@ -54,7 +54,7 @@ final player. Newer cases (`menuearly`, `subs`) are not covered.
 
 ### Final player and program, 26 December 2026, evening
 
-- Tests of the PC program: 252 passed, 8 skipped (cases that need a screen or another disc).
+- Tests of the PC program: 252 passed, 8 skipped (4 that only save screenshots, 4 format combinations that one other case covers).
 - Player tests with the final player or a build that differs in one text: menus, chapters, seeking, winding, pause, stop,
   resume with and without a memory card, subtitle timing, 50 Hz proportions, damaged data, simulated disc change: passed.
 - A second real DVD (7 titles, 60 animated menus, NTSC) as GDI: all 60 menus reachable with the right pictures and buttons, all
