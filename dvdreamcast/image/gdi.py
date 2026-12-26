@@ -1,0 +1,81 @@
+"""GDI writer: track01 (data, LBA 0), track02 (audio, LBA 450), track03 (data, LBA 45000).
+
+Track 3 holds IP.BIN and the file system the boot ROM loads the player from. KallistiOS's /cd, however, reads the
+table of contents of the LOW density area, so it mounts track 1. Track 1 therefore carries a second root directory
+listing the same files at their track 3 positions (absolute LBAs): a program can simply open /cd/... on GDI and CDI.
+
+Layout is compact: track03 ends after the last file (no padding to 1 GB). A GDI is only used by emulators and
+drive replacements, which have no seek time, so placing data at the outer edge would gain nothing."""
+from __future__ import annotations
+import os, re, zlib
+from pathlib import Path
+from .common import SEC, BOOT, DATA_START, GD_LBA, CHUNK, ImageError, Progress, plan, Entry
+from .ipbin import make_ip
+from .iso import write_track, metadata
+
+LOW_SECTORS = 300               # track 1, up to the 150-sector gap before LBA 450
+AUDIO_SECTORS = 302
+README = (b"This is a Sega Dreamcast GD-ROM image made with DVDreamcast.\r\n"
+          b"The programme is in the high density area: play it in a Dreamcast (drive emulator) or a Dreamcast emulator.\r\n"
+          b"It does not play in a computer or DVD player.\r\n")
+
+
+def safe_stem(name: str) -> str:
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", name).strip(" .")[:64] or "disc"
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", stem):
+        stem = "_" + stem
+    return stem
+
+
+def _low_track(entries, title: str, volume: int) -> bytes:
+    """Track 1: a README, plus the mirror directory of the track 3 files (their CRCs are known by now)."""
+    readme = Entry("README.TXT", README, len(README))
+    readme.rel, readme.crc = DATA_START, zlib.crc32(README)
+    mirror = [readme]
+    for e in entries:
+        if e.name == readme.name:
+            continue
+        m = Entry(e.name, None, e.size)
+        m.rel, m.crc = GD_LBA + e.rel, e.crc
+        mirror.append(m)
+    track = bytearray(LOW_SECTORS * SEC)
+    track[:DATA_START * SEC] = metadata(mirror, 0, title, volume)
+    track[DATA_START * SEC:DATA_START * SEC + len(README)] = README
+    return bytes(track)
+
+
+def make_gdi(files, out_dir, name, title, progress=None, cancel=None, *, disc=None) -> Path:
+    """Write out_dir/<name>/<name>.gdi with its three tracks and return the .gdi path.
+    The subfolder keeps the discs of a set apart and can be copied to a drive emulator's SD card as it is."""
+    entries, used = plan(files, "gdi")
+    ip = make_ip(title, True, disc)
+    stem = safe_stem(name)
+    folder = Path(out_dir) / stem
+    total = sum(e.size for e in entries)
+    prog = Progress(total, progress, cancel)
+    names = ["track01.bin", "track02.raw", "track03.bin", stem + ".gdi"]
+    parts = [folder / (n + ".part") for n in names]
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        prog.step(0, "Writing disc image")
+        with open(parts[1], "wb") as f:
+            f.write(bytes(2352 * AUDIO_SECTORS))
+        sectors = max(used, LOW_SECTORS)
+        with open(parts[2], "w+b", buffering=CHUNK) as f:
+            write_track(f, entries, GD_LBA, title, sectors, ip, lambda b: b, SEC, prog)
+        with open(parts[0], "wb") as f:
+            f.write(_low_track(entries, title, GD_LBA + sectors))
+        with open(parts[3], "w", encoding="ascii", newline="\n") as f:
+            f.write(f"3\n1 0 4 2048 track01.bin 0\n2 450 0 2352 track02.raw 0\n3 {GD_LBA} 4 2048 track03.bin 0\n")
+        for p, n in zip(parts, names):
+            os.replace(p, folder / n)
+    except OSError as e:
+        raise ImageError(f"could not write the disc image: {e}") from e
+    finally:
+        for p in parts:
+            try:
+                p.unlink()
+            except OSError:
+                pass
+    prog.step(0, "Disc image written")
+    return folder / names[3]

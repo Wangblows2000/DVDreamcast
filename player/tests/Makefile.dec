@@ -1,0 +1,23 @@
+# Decoder tests.
+#   make -f Makefile.dec host                    host decoder (address/undefined sanitizers in $(OUT)/dec_host_san)
+#   make -f Makefile.dec elf CLIPS="a.m1v:640:480[:crc] ..."    benchmark ELF with these clips linked in ($(OUT)/dec_bench.elf)
+# Scratch output goes to OUT. The ELF needs the KallistiOS environment (kos-cc). See dec_run.py for the whole procedure.
+OUT ?= $(HOME)/.cache/dvdreamcast/scratch/dec
+ELF ?= $(OUT)/dec_bench.elf
+SRC = ../src/m1v.c ../src/yuv.c
+HDR = ../src/m1v_priv.h ../src/m1v_idct.h ../include/m1v.h dec_util.h
+ASM = $(wildcard ../src/m1v_sh4.S) ../src/yuv_sh4.S
+CF = -O2 -Wall -Wextra -I../include $(DEFS)
+host: $(OUT)/dec_host $(OUT)/dec_host_san $(OUT)/dec_fuzz
+$(OUT)/dec_host: dec_host.c $(SRC) $(HDR)
+	gcc $(CF) -g -o $@ dec_host.c $(SRC)
+$(OUT)/dec_host_san: dec_host.c $(SRC) $(HDR)
+	gcc $(CF) -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ dec_host.c $(SRC)
+$(OUT)/dec_fuzz: dec_fuzz.c $(SRC) $(HDR)
+	gcc $(CF) -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -o $@ dec_fuzz.c $(SRC)
+elf: $(ELF)
+$(ELF): dec_bench.c $(SRC) $(ASM) $(HDR) FORCE
+	@python3 dec_clips.py $(CLIPS) > $(OUT)/clips.c
+	kos-cc $(CF) -I. -o $@ dec_bench.c $(OUT)/clips.c $(SRC) $(ASM)
+FORCE:
+.PHONY: host elf FORCE

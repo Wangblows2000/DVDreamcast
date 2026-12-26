@@ -138,6 +138,7 @@ class Menu:
     buttons_start_ms: int = 0
     default_button: int = 0           # 0-based (forced selection), used when the node does not say
     sub_stream_id: int = -1           # subpicture substream carrying the button overlay, -1 none
+    loop_start_ms: int = 0            # loops: where it starts again (an intro before that plays once)
 
 
 @dataclass

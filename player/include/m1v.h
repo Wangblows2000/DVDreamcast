@@ -14,7 +14,20 @@ m1v_t *m1v_init(void *work, int w, int h);          /* work 32-byte aligned; als
 int m1v_decode(m1v_t *d, const uint8_t *data, size_t size, m1v_picture *out);
 void m1v_reset(m1v_t *d);                           /* after a seek */
 
-/* yuv.c: picture -> PVR YUV422 texture through the TA's YUV converter. Texture row stride = w pixels (stride mode). */
+/* m1v_decode + yuv_upload in one go, and faster than both: every macroblock goes to the converter while it is still in
+ * the cache, and a B picture is never written to main RAM (out->y/cb/cr are NULL then). vram: 32-byte aligned texture of
+ * yuv_tex_bytes(); NULL = plain m1v_decode. The texture is complete on return, also when damage was reported (<0), except
+ * when out->type is 0 (nothing was decodable: P/B without references or no picture in the data; vram is untouched). */
+int m1v_decode_to(m1v_t *d, const uint8_t *data, size_t size, m1v_picture *out, void *vram);
+
+/* yuv.c: picture -> PVR YUV422 texture through the TA's YUV converter. Texture row stride = yuv_tex_stride(w) pixels:
+ * w rounded up to a multiple of 32, because the PVR's stride register counts 32 pixels (= w for all recommended sizes). */
+int yuv_tex_stride(int w);
 size_t yuv_tex_bytes(int w, int h);
 void yuv_upload(const m1v_picture *p, void *vram);  /* returns when the converter has taken the data */
+/* used by m1v_decode_to: begin, then n (1..4) neighbouring macroblocks at a time in raster order, then end */
+void yuv_begin(void *vram, int w, int h);
+void yuv_mbs(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int ystride, int cstride, int n);
+void yuv_row_end(void);                             /* after the last macroblock of each row */
+void yuv_end(void);
 #endif
