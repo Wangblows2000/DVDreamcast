@@ -59,6 +59,7 @@ final player. Newer cases (`menuearly`, `subs`) are not covered.
   resume with and without a memory card, subtitle timing, 50 Hz proportions, damaged data, simulated disc change: passed.
 - A second real DVD (7 titles, 60 animated menus, NTSC) as GDI: all 60 menus reachable with the right pictures and buttons, all
   7 titles start, no late or dropped pictures. That disc was made before the last changes to picture bitrate and disc filling.
+- The VMU screen (disc, title, time, progress) was checked by its pixels in the emulator, not on a real memory card.
 - Full-length conversions with the final program are recorded in [the log](docs/DEVLOG.md).
 
 ## For developers

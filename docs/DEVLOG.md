@@ -29,3 +29,5 @@
 - Volume: the menu's tone measured 1.50 times as loud at 150 % as at 100 %, silent at 0 %.
 - Open: a title's audio tracks are converted one after the other; doing it in parallel would shorten builds.
 - Not tested: a real console, a drive emulator, a burned CD-R, a set of several discs from a real DVD, live-action film.
+- Last player: 44 of 44 player test cases passed. Both packaged programs made a short disc that validates and starts in the emulator.
+- Known: when a build has to encode again to hit the size, the program's remaining time ("About 30 seconds left") is far too low.
