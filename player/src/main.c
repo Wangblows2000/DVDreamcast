@@ -92,7 +92,7 @@ static void render(void) {
     need_draw = false; slow = gfx_fields;
     bool pic = (mode == A_PLAY || (mode == A_MENU && M.menu[U.menu].stream != DCF_NONE)) && eng_draw(S.tv169);
     gfx_overlays();
-    if (mode == A_LIST || mode == A_STOP || (mode == A_NONE && !pic)) gfx_grad(-32, 0, 704, 480, 0xFF0A1830, 0xFF020408);   /* the whole screen at 50 Hz, too */
+    if (mode == A_LIST || mode == A_STOP || (mode == A_NONE && !pic && screen_fn)) ui_back();      /* no light flash between two pictures */
     if (mode == A_PLAY) eng_draw_subs(S.tv169);
     if (mode == A_MENU) draw_menu();
     if (screen_fn) screen_fn(); else draw_app();
@@ -622,13 +622,13 @@ static void draw_app(void) {
     }
     if (over) {
         for (int i = 0; i < P_COUNT; i++) off[i] = p_off(i);
-        ui_bar(bar_icon, off, bar_name, P_COUNT, page, p_value(page));
+        if (over != O_HELP) ui_bar(bar_icon, off, bar_name, P_COUNT, page, p_value(page));      /* the help needs its room */
         if (over == O_LIST) ui_list(bar_name[page], bar_icon[page], p_row, p_count(), sel, &top);
         else if (over == O_GOTO) ui_goto(digits, dcur, T()->duration_ms);
         else if (over == O_HELP) ui_help();
     } else if (mode == A_PLAY && (info || st == E_SCAN || (st == E_PAUSED && now_ms() - still < 3000))) {
         char l[160], sp[8]; int s = eng_scan_speed(); snprintf(sp, sizeof sp, "x%d", abs(s));
-        snprintf(l, sizeof l, "Chapter %d/%d", ch_at(eng_ms()) + 1, chapters());
+        snprintf(l, sizeof l, "Ch. %d/%d", ch_at(eng_ms()) + 1, chapters());
         if (P.audio >= 0) snprintf(l + strlen(l), sizeof l - strlen(l), "   %s", tname(&M.audio[T()->first_audio + P.audio]));
         if (T()->sub_count) snprintf(l + strlen(l), sizeof l - strlen(l), "   Sub: %s", P.sub < 0 ? "off" : tname(&M.sub[T()->first_sub + P.sub]));
         ui_info(s > 0 ? IC_FF : s < 0 ? IC_REW : st == E_PAUSED ? IC_PAUSE : IC_PLAY, s ? sp : NULL, mstr(T()->name_str), l, eng_ms(), T()->duration_ms);

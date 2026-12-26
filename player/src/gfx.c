@@ -3,6 +3,8 @@
 #include <dc/vblank.h>
 #include <dc/video.h>
 #include <dc/flashrom.h>
+#include <dc/biosfont.h>
+#include <dc/syscalls.h>
 
 float gfx_hz = 60;
 volatile uint32_t gfx_fields;
@@ -10,6 +12,8 @@ static semaphore_t vbl = SEM_INITIALIZER(0);
 static bool up, can50, hdr_solid;
 static float zpos;
 static tex fonts[2], icons;
+/* what gfx_text uses: the font in the console's ROM, or the built-in one when that cannot be read */
+static struct { const tex *t; const glyph *g; float h, scale, dy; } face[2];
 static uint64_t banks;                                 /* used 16-entry palette banks */
 static struct { pvr_ptr_t p; int bank; uint32_t when; } dead[96];
 static uint32_t spread[1024];                          /* bits of n moved to the even positions */
@@ -82,6 +86,45 @@ stop:
     return true;
 }
 
+/* The font of the console's own menus: 12 x 24, one bit per pixel, 0x20..0x7E and 0xA0..0xFF. It is read from the ROM of the
+ * console that runs the disc and is not part of this program. The ROM shares its bus with the drive: it is copied once, under
+ * the system's lock, before the first disc access. */
+#define ROM_N 191
+static uint8_t rom_bits[ROM_N][36];
+static glyph rom_g[ROM_N];
+static bool rom_read(void) {
+    static int state; int ink = 0;                     /* 1: there, -1: not usable */
+    if (state) return state > 0;
+    state = -1;
+    for (int t = 0; syscall_font_lock(); t++) { if (t == 20) return false; thd_sleep(5); }
+    for (int i = 1; i < ROM_N; i++) if (i != 95) memcpy(rom_bits[i], bfont_find_char(i < 95 ? i + 0x20 : i - 95 + 0xA0), 36);
+    syscall_font_unlock();
+    for (int i = 'A' - 0x20; i <= 'Z' - 0x20; i++) {    /* 26 letters that are neither empty nor solid */
+        int n = 0;
+        for (int k = 0; k < 36; k++) n += __builtin_popcount(rom_bits[i][k]);
+        ink += n > 20 && n < 200;
+    }
+    if (ink == 26) state = 1;
+    return state > 0;
+}
+static bool rom_font(tex *t) {                         /* 36 cells of 14 x 26 in a row, as a dci_bitmap for tex_load */
+    if (!rom_read()) return false;
+    enum { W = 504, H = 156 };
+    dci_bitmap b = { .w = W, .h = H }; uint8_t *buf = malloc(sizeof b + W * H), *o = buf;
+    if (!buf) return false;
+    for (int i = 0; i < 16; i++) b.palette[i] = i ? i << 12 | 0xfff : 0;
+    memcpy(o, &b, sizeof b); o += sizeof b;
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+        int i = y / 26 * 36 + x / 14, gx = x % 14, gy = y % 26; bool on = false;
+        if (i < ROM_N && gx < 12 && gy < 24) { int bit = gy * 12 + gx; on = rom_bits[i][bit >> 3] >> (7 - (bit & 7)) & 1; }
+        *o++ = 1 << 4 | (on ? 15 : 0);
+    }
+    for (int i = 0; i < ROM_N; i++) rom_g[i] = (glyph){ .x = i % 36 * 14, .y = i / 36 * 26, .w = 12, .left = 0, .adv = 12 };
+    bool ok = tex_load(t, buf, o - buf);
+    free(buf);
+    return ok;
+}
+
 bool gfx_can50(void) { return can50; }
 int gfx_hz_auto(void) {                                /* VGA is always 60; 50 only where the TV standard is PAL */
     return can50 && M.h && (M.h->flags & DCMF_SOURCE_PAL) && flashrom_get_region() == FLASHROM_REGION_EUROPE ? 50 : 60;
@@ -108,7 +151,17 @@ void gfx_init(bool hz50) {
     pvr_set_pal_format(PVR_PAL_ARGB4444);
     pvr_set_bg_color(0, 0, 0);
     banks = 0; memset(dead, 0, sizeof dead); up = true;
-    tex_load(&fonts[0], font0_bmp, font0_size); tex_load(&fonts[1], font1_bmp, font1_size); tex_load(&icons, icons_bmp, icons_size);
+    tex_load(&icons, icons_bmp, icons_size);
+    if (rom_font(&fonts[0])) {
+        memset(&fonts[1], 0, sizeof fonts[1]);
+        for (int i = 0; i < 2; i++) { face[i].t = &fonts[0]; face[i].g = rom_g; face[i].h = 24; }
+        face[0].scale = 1; face[0].dy = 2; face[1].scale = 1.5f; face[1].dy = 0;
+    } else {
+        tex_load(&fonts[0], font0_bmp, font0_size); tex_load(&fonts[1], font1_bmp, font1_size);
+        face[0].g = font0_g; face[0].h = font0_h; face[1].g = font1_g; face[1].h = font1_h;
+        for (int i = 0; i < 2; i++) { face[i].t = &fonts[i]; face[i].scale = 1; face[i].dy = 0; }
+    }
+    logf_("font %s", face[0].g == rom_g ? "rom" : "built in");
 }
 void gfx_shutdown(void) {
     if (!up) return;
@@ -182,29 +235,35 @@ static const glyph *next_glyph(int font, const char **s) {   /* UTF-8, Latin-1 r
     }
     *s = (const char *)p;
     int i = c >= 0x20 && c < 0x7F ? (int)c - 0x20 : c >= 0xA0 && c < 0x100 ? (int)c - 0xA0 + 95 : '?' - 0x20;
-    return (font ? font1_g : font0_g) + i;
+    return face[font].g + i;
 }
-int gfx_textw(int font, const char *s) { int w = 0; const glyph *g; while ((g = next_glyph(font, &s))) w += g->adv; return w; }
+static int tight;                                      /* pixels taken off every character, only inside gfx_text_fit */
+static int advance(int font, const glyph *g) { return (int)((g->adv - tight) * face[font].scale); }
+int gfx_textw(int font, const char *s) { int w = 0; const glyph *g; while ((g = next_glyph(font, &s))) w += advance(font, g); return w; }
 int gfx_text(float x, float y, int font, uint32_t argb, const char *s) {
-    const tex *t = &fonts[font]; const glyph *g; float x0 = x, h = font ? font1_h : font0_h;
-    if (!t->vram || !*s) return 0;
-    x = x0 = (int)x; y = (int)y; thead(t);
+    const tex *t = face[font].t; const glyph *g; float x0 = x, h = face[font].h, k = face[font].scale;
+    if (!t || !t->vram || !*s) return 0;
+    x = x0 = (int)x; y = (int)(y + face[font].dy); thead(t);
     while ((g = next_glyph(font, &s))) {
-        if (g != (font ? font1_g : font0_g))
-            quad(x + g->left, y, g->w, h, (float)g->x / t->tw, (float)g->y / t->th, (float)(g->x + g->w) / t->tw, (g->y + h) / t->th, argb, argb);
-        x += g->adv;
+        if (g != face[font].g)
+            quad(x + g->left * k, y, g->w * k, h * k, (float)g->x / t->tw, (float)g->y / t->th, (float)(g->x + g->w) / t->tw, (g->y + h) / t->th, argb, argb);
+        x += advance(font, g);
     }
     return x - x0;
 }
 void gfx_text_fit(float x, float y, float w, int font, uint32_t argb, const char *s) {
     char b[128]; size_t n = strlen(s);
-    if (n < sizeof b && gfx_textw(font, s) <= w) { gfx_text(x, y, font, argb, s); return; }
+    if (n < sizeof b) {                                   /* the ROM font is wide: move the characters together first */
+        for (tight = 0; tight <= (face[font].g == rom_g ? 2 : 0); tight++)
+            if (gfx_textw(font, s) <= w) { gfx_text(x, y, font, argb, s); tight = 0; return; }
+        tight--;
+    } else if (face[font].g == rom_g) tight = 2;
     if (n > sizeof b - 4) n = sizeof b - 4;
     do {
         while (n && ((uint8_t)s[n] & 0xC0) == 0x80) n--;      /* whole characters only */
         memcpy(b, s, n); strcpy(b + n, "...");
     } while (gfx_textw(font, b) > w && n--);
-    gfx_text(x, y, font, argb, b);
+    gfx_text(x, y, font, argb, b); tight = 0;
 }
 void gfx_icon(int i, float x, float y, float size, uint32_t argb) {
     const tex *t = &icons; float u = i % ICONS_PER_ROW * ICON_PITCH, v = i / ICONS_PER_ROW * ICON_CELL;

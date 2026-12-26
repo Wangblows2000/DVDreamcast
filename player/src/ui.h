@@ -2,20 +2,23 @@
 #ifndef UI_H
 #define UI_H
 #include "player.h"
-#define C_TEXT   0xFFFFFFFF
-#define C_DIM    0xFFB4BECC
-#define C_OFF    0xFF68707C
-#define C_ACCENT 0xFF3C8CFF
-#define C_PANEL  0xE00C1420
-#define C_BTN_A  0xFFFF5A46
-#define C_BTN_B  0xFF5AA0FF
-#define C_BTN_X  0xFFFFD23C
-#define C_BTN_Y  0xFF50D26E
+/* light panels, slate text and orange marks, after the menus of the console itself */
+#define C_TEXT   0xFF2A3F63
+#define C_DIM    0xFF5B7193
+#define C_OFF    0xFFA6B3C7
+#define C_ACCENT 0xFFF07414
+#define C_SEL    0xFFFFFFFF                                 /* text on a mark */
+#define C_BTN_A  0xFFE0402C
+#define C_BTN_B  0xFF2F73D0
+#define C_BTN_X  0xFFE0A800
+#define C_BTN_Y  0xFF2FA850
 #define ROWS 6                                             /* visible lines of a list */
 typedef struct { char text[96], right[24]; int icon; bool mark, off; } row;
 typedef void (*row_fn)(int i, row *r);
 const char *ui_time(int ms);                               /* "0:12:34", rotating static buffers */
 void ui_box(float x, float y, float w, float h);
+void ui_mark(float x, float y, float w, float h);           /* behind the selected item */
+void ui_back(void);                                        /* the whole screen */
 void ui_list(const char *head, int icon, row_fn fn, int n, int sel, int *top);
 void ui_bar(const int *icons, const bool *off, const char *const *names, int n, int sel, const char *value);
 void ui_hint(float y, const char *const *hint);            /* pairs: button letters, text; NULL ends */

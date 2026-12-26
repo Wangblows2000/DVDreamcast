@@ -33,6 +33,9 @@ the DejaVu licence is in `assets/LICENSE-DejaVu.txt`.
 
 ## How it works
 
+- **On-screen text** uses the font in the console's own ROM (12 x 24, read once at the start, log line `font rom`). It is not part
+  of this program or of the disc. If it cannot be read, the built-in DejaVu Sans is used (`font built in`). Panels, colours and
+  icons are drawn by the player; nothing is copied from the console's menus.
 - **Time** is counted in audio samples. While a title plays, the position of the AICA channel is the clock; pictures
   follow it. A stream without sound plays silence, so the same clock is used.
 - **Reading:** a thread fills a 6.5 MB ring with chunks. A seek empties the ring, finds the chunk in the index and fills up
