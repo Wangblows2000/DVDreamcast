@@ -9,6 +9,16 @@ The computer does the conversion. The Dreamcast only plays the result.
 
 Copy-protected DVDs are not supported. The program does not remove copy protection, and the packages contain no tool that does.
 
+## Screenshots
+
+| Choose what to keep | Choose the disc type |
+|---|---|
+| ![List of titles, sound tracks and subtitles](docs/images/gui_review.png) | ![Choice of GDI or CDI and of the quality](docs/images/gui_output.png) |
+| **Check before building** | **Dark theme** |
+| ![Size, changes and bit rates before the build](docs/images/gui_summary.png) | ![The review page in the dark theme](docs/images/gui_review_dark.png) |
+
+The DVD in these pictures is made up.
+
 ## Quick start
 
 1. Unpack the package for your computer:
