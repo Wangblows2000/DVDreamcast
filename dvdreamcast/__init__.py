@@ -1,5 +1,5 @@
 """DVDreamcast: DVD-Video ISO -> self-contained Dreamcast disc (GDI / CDI)."""
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 import os as _os
 # Must be set before numpy is loaded. Only small matrices are multiplied here (subtitle scaling); on a busy PC BLAS threads

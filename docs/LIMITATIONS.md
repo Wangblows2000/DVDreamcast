@@ -2,7 +2,8 @@
 
 ## Testing
 
-- Nothing has been tested on a real Dreamcast console, drive emulator or burned CD-R.
+- On a real Dreamcast, CDI discs work (reported by a user). GDI discs of version 1.0.0 did not start there; version 1.0.1 changes the
+  layout to what a console needs, which has not been confirmed on a console yet.
 - Emulator runs do not prove that a console is fast enough, or that its drive reads fast enough.
 
 ## Input

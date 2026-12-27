@@ -41,7 +41,7 @@ def parser() -> argparse.ArgumentParser:
     g.add_argument("--audio-rate", type=int, choices=(22050, 32000, 44100))
     g.add_argument("--deinterlace", choices=("auto", "on", "off"))
     g.add_argument("--name", help="name of the output files")
-    g.add_argument("--no-fill", action="store_true", help="do not fill the disc completely (smaller image files)")
+    g.add_argument("--no-fill", action="store_true", help="do not fill the disc completely (smaller CDI files; a GDI always has the full size)")
 
     e = sub.add_parser("estimate", help="show size, disc count and compromises", parents=[choose])
     e.add_argument("--json", action="store_true", help="print the estimate as JSON")

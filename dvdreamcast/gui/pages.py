@@ -481,7 +481,7 @@ class OutputPage(Page):
         self.fill.toggled.connect(lambda on: self._set("fill_disc", on))
         self.advanced.box.addLayout(adv)
         self.advanced.add(self.multi, self.fill, label("Uses the space left over, so every disc is written to its full "
-                                                       "size. Turn it off for smaller files.", "muted"))
+                                                       "size. Turn it off for smaller CDI files; a GDI always has the full size.", "muted"))
         self.lay.addWidget(self.advanced)
         self.advanced.hide()
         self.lay.addStretch(1)
@@ -883,7 +883,8 @@ class ResultPage(Page):
         several = len(r.images) > 1
         if good and r.estimate.output == "gdi":
             card.add(label(f"To play it: copy {'each disc folder' if several else 'the folder that holds this file'} to "
-                           "your drive emulator’s memory card, or open the .gdi file in an emulator."))
+                           "your drive emulator’s memory card, or open the .gdi file in an emulator. GDEMU needs a number as "
+                           "the folder’s name (02, 03, …); keep the names of the files in it."))
         elif good:
             card.add(label(f"To play it: burn {'each .cdi file to its own CD-R' if several else 'the .cdi file to a CD-R'} "
                            "with a program that understands CDI images."))

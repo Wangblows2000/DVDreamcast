@@ -68,8 +68,11 @@ whether more than one disc may be used. Values above what the player can handle 
 
 ## Using the disc
 
-- **GDI:** each disc is a folder with a `.gdi` file and three track files. Copy the folder to your drive emulator as its
-  instructions say, or open the `.gdi` file in an emulator.
+- **GDI:** each disc is a folder with `disc.gdi` and three track files. Copy the folder to your drive emulator as its
+  instructions say, or open `disc.gdi` in an emulator. Do not rename the files.
+  - GDEMU wants a number as the folder's name: `02`, `03` and so on (`01` is the menu or the disc that starts by itself).
+    It ignores image files that are not called `disc`. For a CDI: put it into such a folder as `disc.cdi`.
+  - A GDI made with version 1.0.0 does not start on a real console. Convert it again.
 - **CDI:** burn the `.cdi` file with a program that understands DiscJuggler images, or open it in an emulator.
 
 ## Player controls
@@ -163,7 +166,7 @@ Two discs built from the same ISO share one saved position only if you chose the
 dvdreamcast-cli analyze movie.iso -o project.json
 dvdreamcast-cli estimate project.json --output cdi --profile content
 dvdreamcast-cli build movie.iso --output gdi --out discs
-dvdreamcast-cli validate discs/Movie/Movie.gdi
+dvdreamcast-cli validate "discs/movie DVDreamcast/disc.gdi"
 ```
 
 `--audio` and `--subs` take track numbers that start at 1, as printed by `analyze` and shown in the window and the report.

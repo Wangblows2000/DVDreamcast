@@ -1,12 +1,12 @@
 """GDI and CDI readers and the image validator. Deliberately separate from the writers: only error types and
 numeric constants are shared, the formats (and the CD error codes) are decoded on their own."""
 from __future__ import annotations
-import binascii, os, shlex, struct, zlib
+import binascii, os, re, shlex, struct, zlib
 from dataclasses import dataclass
 from pathlib import Path
 import numpy as np
 from ..results import Check
-from .common import ImageError, BOOT, GD_LBA, GD_END, CD_DATA_LBA
+from .common import ImageError, BOOT, GD_LBA, GD_END, GD_POSTGAP, CD_DATA_LBA, nsec
 
 CDI_VERSIONS = (0x80000004, 0x80000005, 0x80000006)
 
@@ -322,8 +322,11 @@ def _layout(img: Image):
             raise ImageError(f"track 1 has {tr[0].sectors} sectors (17 to 300 fit before the audio track)")
         if tr[1].size != 2352 or tr[1].sectors < 300:
             raise ImageError("track 2 must be at least 300 audio sectors")
-        if tr[2].lba + tr[2].sectors > GD_END:
-            raise ImageError("track 3 is larger than the GD-ROM high density area")
+        if tr[2].lba + tr[2].sectors != GD_END:
+            raise ImageError(f"track 3 ends at {tr[2].lba + tr[2].sectors}, not at the end of the GD-ROM ({GD_END})")
+        names = [img.path.name, *(Path(t.path).name for t in tr)]
+        if names[0].lower() != "disc.gdi" or any(not re.fullmatch(r"[\w-]{1,8}\.\w{1,3}", n, re.ASCII) for n in names):
+            raise ImageError("drive emulators need the image to be called disc.gdi, and short names for its tracks")
     else:
         if len(tr) != 2 or [t.session for t in tr] != [0, 1] or not tr[0].audio or tr[1].mode != 2:
             raise ImageError("not the audio session + data session layout of a self-booting disc")
@@ -380,7 +383,10 @@ def validate_image(path, cancel=None) -> list:
     def boot():
         if not files.get(BOOT, (0, 0))[1]:
             raise ImageError(f"the player program {BOOT} is missing or empty")
-        return f"{files[BOOT][1]} bytes"
+        lba, size = files[BOOT][:2]
+        if img.kind == "gdi" and lba + nsec(size) != GD_END - GD_POSTGAP:
+            raise ImageError(f"the player program is at {lba}; a real console only starts it from the end of the disc")
+        return f"{size} bytes at {lba}"
     run("Boot program", boot)
 
     def mirror():

@@ -810,9 +810,9 @@ class _Build:
 
 def space_in_image(path) -> int:
     """Bytes that the files and the filler of a finished image take up, measured in the image."""
-    from ..image.common import CD_POSTGAP, DATA_START
+    from ..image.common import CD_POSTGAP, DATA_START, GD_POSTGAP
     from ..image.read import Image
-    return (Image(path).data.sectors - DATA_START - (CD_POSTGAP if str(path).lower().endswith(".cdi") else 0)) * 2048
+    return (Image(path).data.sectors - DATA_START - (CD_POSTGAP if str(path).lower().endswith(".cdi") else GD_POSTGAP)) * 2048
 
 
 def player_check(path: Path) -> Check:

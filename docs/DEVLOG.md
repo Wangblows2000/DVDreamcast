@@ -31,3 +31,11 @@
 - Not tested: a real console, a drive emulator, a burned CD-R, a set of several discs from a real DVD, live-action film.
 - Last player: 44 of 44 player test cases passed. Both packaged programs made a short disc that validates and starts in the emulator.
 - Known: when a build has to encode again to hit the size, the program's remaining time ("About 30 seconds left") is far too low.
+
+## 2026-12-27: version 1.0.1
+- First report from a real console: CDI discs work, GDI discs fall back to the BIOS. The emulator runs with the HLE BIOS could not show this.
+- Two faults in the GDI writer: the player program was at the start of track 3, but a console loads it only from the end of the last data
+  track of a GD-ROM (README of GDIBuilder; not so for CD-R); and the image file had the disc's name, while GDEMU only takes "disc.gdi" and
+  8.3 names. The validator now checks both. The boot sector and the player program were right: the program in the GDI is byte for byte the
+  one in the CDI before scrambling.
+- Not confirmed on a console yet.

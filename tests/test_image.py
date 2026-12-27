@@ -21,6 +21,13 @@ def bad(path):
     return {c.name for c in image.validate_image(path) if not c.ok}
 
 
+@pytest.fixture
+def small_gd(monkeypatch):
+    """A GD-ROM of 16 MB instead of 1 GB, for tests that copy and change whole images."""
+    for m in (common, read):
+        monkeypatch.setattr(m, "GD_END", 45000 + 8000)
+
+
 @pytest.fixture(scope="module", params=["gdi", "cdi"])
 def made(request, tmp_path_factory):
     return request.param, build(request.param, tmp_path_factory.mktemp(request.param))
@@ -29,7 +36,7 @@ def made(request, tmp_path_factory):
 def test_valid_and_extracts(made, tmp_path):
     kind, p = made
     assert bad(p) == set()
-    assert [n for n, _ in image.list_files(p)] == [n for n, _ in FILES]
+    assert sorted(n for n, _ in image.list_files(p)) == sorted(n for n, _ in FILES)
     boot = image.read_file(p, "1ST_READ.BIN")
     assert (image.descramble(boot) if kind == "cdi" else boot) == BOOT
     assert boot != BOOT or kind == "gdi"
@@ -58,7 +65,7 @@ def test_iso_and_boot_sector_fields(made):
     assert pvd[162:166] == struct.pack(">I", base + 20)
     root = img.read(base + 20)
     assert b"T001_01.DCV;1" in root and b"EMPTY.;1" in root
-    assert img.files()["1ST_READ.BIN"][0] == base + 64
+    assert img.files()["1ST_READ.BIN"][0] == (549000 - common.nsec(len(BOOT)) if kind == "gdi" else base + 64)
 
 
 def test_multi_disc(tmp_path):
@@ -77,7 +84,7 @@ def test_gdi_tracks(tmp_path):
                                              "3 45000 4 2048 track03.bin 0"]
     assert (p.parent / "track01.bin").stat().st_size == 300 * 2048
     assert (p.parent / "track02.raw").stat().st_size == 302 * 2352
-    assert (p.parent / "track03.bin").stat().st_size < 5 << 20          # compact: no padding to 1 GB
+    assert (p.parent / "track03.bin").stat().st_size == (549150 - 45000) * 2048
     assert not list(p.parent.glob("*.part"))
 
 
@@ -95,7 +102,7 @@ def test_sources_from_paths_progress_and_names(tmp_path):
     p = image.make_gdi([("1ST_READ.BIN", tmp_path / "boot"), ("A.BIN", str(tmp_path / "boot"))], tmp_path, "CON: a?",
                        "t", progress=lambda f, m: seen.append(f))
     assert image.read_file(p, "A.BIN") == BOOT and seen == sorted(seen) and seen[-1] == 1.0
-    assert not set('<>:"?*') & set(p.name)
+    assert p.name == "disc.gdi" and not set('<>:"?*') & set(p.parent.name)
 
 
 @pytest.mark.parametrize("files, message", [
@@ -121,7 +128,7 @@ def test_cancel_leaves_nothing(tmp_path):
 
 
 @pytest.mark.parametrize("kind, minutes, expect", [
-    ("gdi", 80, (549150 - 45000 - 64) * 2048),
+    ("gdi", 80, (549150 - 150 - 45000 - 64) * 2048),
     ("cdi", 80, (80 * 4500 - 225 - 11702 - 64 - 150) * 2048),
     ("cdi", 74, (74 * 4500 - 225 - 11702 - 64 - 150) * 2048),
 ])
@@ -149,7 +156,7 @@ def flip(path, offset):
         f.write(bytes([b[0] ^ 0x40]))
 
 
-def test_damaged_gdi(tmp_path):
+def test_damaged_gdi(tmp_path, small_gd):
     good = build("gdi", tmp_path / "good").parent
 
     def copy(name):
@@ -239,7 +246,7 @@ def test_cdi_descriptor_fields(tmp_path):
     assert take("II") == (0x80000006, size) and pos == size
 
 
-def test_validator_never_raises(tmp_path):
+def test_validator_never_raises(tmp_path, small_gd):
     r = random.Random(3)
     cdi = build("cdi", tmp_path, [("1ST_READ.BIN", b"x" * 100)])
     gdi = build("gdi", tmp_path, [("1ST_READ.BIN", b"x" * 100)])
@@ -286,9 +293,9 @@ def test_filled_disc_has_full_size_and_media_at_the_edge(tmp_path, kind):
     end = 549150 if kind == "gdi" else 4 * 4500 - 225
     assert img.data.lba + img.data.sectors == end
     at = {n: v[0] for n, v in img.files().items()}
-    last = end - (150 if kind == "cdi" else 0)
+    last = end - 150 - (common.nsec(len(BOOT)) if kind == "gdi" else 0)
     assert at["M001.DCV"] == last - 3 and at["T001_01.DCV"] == last - 3 - common.nsec(len(BIG))
-    assert at["1ST_READ.BIN"] == img.data.lba + 64 and at["PROJECT.DCM"] < img.data.lba + 300
+    assert at["1ST_READ.BIN"] == (last if kind == "gdi" else img.data.lba + 64) and at["PROJECT.DCM"] < img.data.lba + 300
     assert image.read_file(p, "T001_01.DCV") == BIG and not any(img.read(img.data.lba + 1000, 100))
     size = sum(f.stat().st_size for f in p.parent.iterdir()) if kind == "gdi" else p.stat().st_size
     need = image.image_bytes(kind, 0, kw.get("minutes", 80), True)
@@ -315,3 +322,20 @@ def test_long_names_and_large_sets(tmp_path):
     assert safe_stem("CON") == "_CON" and safe_stem("...") == "disc" and safe_stem("x" * 99) == "x" * 64
     with pytest.raises(image.ImageError, match="up to 9"):
         build("cdi", tmp_path, disc=(1, image.MAX_DISCS + 1))
+
+
+def test_gdi_starts_on_a_console(tmp_path):
+    """What real hardware asks for beyond the emulators: the program at the end of the GD-ROM, the file name disc.gdi."""
+    for fill in (False, True):
+        p = image.make_gdi([("1ST_READ.BIN", BOOT), ("A.DAT", SMALL), ("M001.DCV", BIG)], tmp_path, f"A long name {fill}", "t", fill=fill)
+        lba, size = read.Image(p).files()["1ST_READ.BIN"][:2]
+        assert p.name == "disc.gdi" and lba + common.nsec(size) == 549000 and not bad(p)
+        assert image.read_file(p, "1ST_READ.BIN") == BOOT
+    old = p.with_name("film.gdi")
+    p.rename(old)
+    assert bad(old) == {"Track layout"}
+    old = tmp_path / "Film" / "Film.gdi"                          # made by version 1.0.0
+    old.parent.mkdir()
+    old.write_text("x")
+    p = image.make_gdi([("1ST_READ.BIN", BOOT)], tmp_path, "Film", "t")
+    assert p.exists() and not old.exists()

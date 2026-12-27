@@ -189,7 +189,7 @@ def targets(project, discs: int) -> list[Path]:
     found = []
     for d in range(1, discs + 1):
         stem = safe_stem(name + (f" (disc {d} of {discs})" if discs > 1 else ""))
-        found.append(out / stem / f"{stem}.gdi" if project.build.output == "gdi" else out / f"{stem}.cdi")
+        found.append(out / stem / "disc.gdi" if project.build.output == "gdi" else out / f"{stem}.cdi")
     return found
 
 

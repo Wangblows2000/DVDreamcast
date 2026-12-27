@@ -133,7 +133,7 @@ def test_report_log_and_time(tiny, tmp_path):
     log = (tmp_path / "w" / "build.log").read_text(encoding="utf-8")
     assert "ffmpeg version" in log and "crc" in log and "DVDreamcast" in log
     text = json.dumps(report._sections(tiny, r))
-    assert "2 of 3 chapter points" in text and "shown as 640 x 480" in text and "of content" in text and "unused" in text
+    assert "2 of 3 chapter points" in text and "shown as 640 x 480" in text and "of content" in text and "of filler" in text
 
 
 def test_report_states_the_filler():
@@ -150,7 +150,9 @@ def test_report_states_the_filler():
 def test_content_size_is_measured_in_the_image(tmp_path, monkeypatch, kind):
     files = [("1ST_READ.BIN", bytes(3000)), ("A.DAT", bytes(2048 * 400))]
     f = image.make_gdi(files, tmp_path, "x", "x") if kind == "gdi" else image.make_cdi(files, tmp_path / "x.cdi", "x")
-    assert engine.space_in_image(f) == 402 * 2048
+    assert engine.space_in_image(f) == (image.capacity("gdi") if kind == "gdi" else 402 * 2048)
+    if kind == "gdi":                                         # always has the full size
+        return
     for m in (common, gdi, cdi):                              # a filled image, on a small disc
         monkeypatch.setattr(m, "capacity", lambda *a: 1000 * 2048)
     f = image.make_gdi(files, tmp_path, "y", "x", fill=True) if kind == "gdi" else image.make_cdi(files, tmp_path / "y.cdi", "x", fill=True)
@@ -210,7 +212,7 @@ def test_space_left_by_a_simple_title_goes_to_the_others(tmp_path, monkeypatch):
     p.nav = model.Navigation(0, None, [model.NavNode("play", title="t001")])
     p.default_choices()
     p.build.output_dir, p.build.allow_multi_disc = str(tmp_path / "out"), False
-    room = 1_300_000
+    room, full = 1_300_000, image.capacity("gdi")
     monkeypatch.setattr(plan, "RESERVE", 512 << 10)
     for m in (plan, image, cdi, common, gdi):
         monkeypatch.setattr(m, "capacity", lambda *a: (room + (512 << 10) + plan.player_size()) // 2048 * 2048)
@@ -222,4 +224,4 @@ def test_space_left_by_a_simple_title_goes_to_the_others(tmp_path, monkeypatch):
     black = [k for n, k in rates if n == "Black"]
     assert r.ok and len(r.images) == 1 and noise[-1] > 1.3 * noise[0] and black[0] == black[-1], rates
     assert any("Black: the picture needed only" in s for s in r.modified) and not any("Noise: the picture needed" in s for s in r.modified)
-    assert engine.space_in_image(r.images[0]) == image.capacity() and r.actual_bytes[0] <= image.capacity()
+    assert engine.space_in_image(r.images[0]) == full and r.actual_bytes[0] <= image.capacity()

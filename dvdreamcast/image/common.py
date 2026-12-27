@@ -10,6 +10,7 @@ CHUNK = 512 * SEC               # streaming unit
 
 GD_LBA = 45000                  # start of the GD-ROM high-density area
 GD_END = 549150                 # first LBA past it
+GD_POSTGAP = 150                # zero sectors at its end, behind the player program
 CD_DATA_LBA = 11702             # data session of a MIL-CD: 302 audio + 6750 lead-out + 4500 lead-in + 150 pregap
 CD_PREGAP = 150
 CD_MARGIN = 75                  # discs sold as 80 minutes start their lead-out at LBA 359845..359849: stay 1 s below
@@ -36,7 +37,7 @@ def capacity(kind: str, minutes: int = 80) -> int:
     """Bytes available for files on one disc. Files fit exactly when sum(ceil(size/2048))*2048 <= capacity;
     1ST_READ.BIN is one of the files."""
     if kind == "gdi":
-        return (GD_END - GD_LBA - DATA_START) * SEC
+        return (GD_END - GD_POSTGAP - GD_LBA - DATA_START) * SEC
     if kind == "cdi":
         return (cd_end_lba(minutes) - CD_DATA_LBA - DATA_START - CD_POSTGAP) * SEC
     raise ImageError(f"unknown image type {kind!r} (use 'gdi' or 'cdi')")
@@ -48,9 +49,10 @@ def nsec(n: int) -> int:
 
 def image_bytes(kind: str, content: int, minutes: int = 80, fill: bool = False) -> int:
     """Size on the hard disk of an image with `content` bytes of files (each rounded up to 2048)."""
+    if kind == "gdi":                                                # always the whole area, see plan()
+        return (GD_END - GD_LBA) * SEC + 300 * SEC + 302 * 2352 + 4096
     used = capacity(kind, minutes) if fill else content
-    n = max(used // SEC + DATA_START + (CD_POSTGAP if kind == "cdi" else 0), 302)
-    return n * SEC + 300 * SEC + 302 * 2352 + 4096 if kind == "gdi" else (n + CD_PREGAP) * 2336 + 452 * 2352 + 4096
+    return (max(used // SEC + DATA_START + CD_POSTGAP, 302) + CD_PREGAP) * 2336 + 452 * 2352 + 4096
 
 
 def check_space(folder: Path, need: int):
@@ -75,6 +77,9 @@ class Entry:
 def plan(files, kind: str, minutes: int = 80, transform=None, fill: bool = False):
     """Check names and sizes, assign sectors. transform(name, src) may replace a source (boot file scrambling).
     fill: the whole capacity is used, and the media files (.DCV) lie at the outer edge, where the drive reads fastest.
+    GD-ROM: a real console only loads the player program from the end of the last data track ("or it will not be loaded by
+    the console", says GDIBuilder, whose discs boot there; emulators do not care, and CD-Rs are free of this). It
+    therefore always ends 150 sectors before the end of the area, and the track always has its full length.
     Returns (entries in disc order, data track sectors used by IP.BIN, file system and files)."""
     entries, seen = [], set()
     for name, src in files:
@@ -102,11 +107,17 @@ def plan(files, kind: str, minutes: int = 80, transform=None, fill: bool = False
     cur = DATA_START
     if fill:
         entries.sort(key=lambda e: e.name.endswith(".DCV"))          # stable: otherwise in the given order
+    if kind == "gdi":
+        entries.sort(key=lambda e: e.name == BOOT)
     for e in entries:
         if fill and e.name.endswith(".DCV"):
             cur, fill = cur + (cap - used) // SEC, False
+        if kind == "gdi" and e.name == BOOT:
+            cur = GD_END - GD_POSTGAP - GD_LBA - nsec(e.size)
         e.rel = cur
         cur += nsec(e.size)
+    if kind == "gdi":
+        return entries, GD_END - GD_LBA
     if fill:                                                         # no media at all
         cur += (cap - used) // SEC
     return entries, cur

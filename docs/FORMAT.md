@@ -104,5 +104,6 @@ own. Limits: 1 MiB, 64 pictures, 8 audio tracks, 32 subtitle tracks. Its header 
 ## 6. Disc images
 
 - **GDI**: `track01.bin` (low density data), `track02.raw` (audio), `track03.bin` (high density, from LBA 45000, with
-  IP.BIN and the files) and the `.gdi` file. Track 1 holds a second directory that points to the files in track 3.
+  IP.BIN and the files) and `disc.gdi`. `1ST_READ.BIN` ends 150 sectors before the end of the area (LBA 549150), because a
+  real console does not load it from another place on a GD-ROM; track 3 therefore always has its full length. Track 1 holds a second directory that points to the files in track 3.
 - **CDI** (DiscJuggler 4): an audio session, then a data session at LBA 11702 (mode 2 form 1).
