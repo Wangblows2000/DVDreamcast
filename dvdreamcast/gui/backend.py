@@ -213,7 +213,8 @@ def tidy(project, result, out_dir) -> None:
         return
     log = Path(result.log_path) if result.log_path else None
     if log and log.is_file():
-        kept = Path(out_dir).resolve() / f"{Path(result.images[0]).stem}_build.log"
+        first = Path(result.images[0])                       # a GDI is always disc.gdi, its folder has the name
+        kept = Path(out_dir).resolve() / f"{first.parent.name if first.suffix.lower() == '.gdi' else first.stem}_build.log"
         try:
             shutil.copyfile(log, kept)
         except OSError:
