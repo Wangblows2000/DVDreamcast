@@ -178,7 +178,8 @@ class Idet:
 
 
 def idet(pieces) -> Idet | None:
-    _, err = _run(["-f", "mpeg", "-i", "pipe:0", "-map", "0:v:0", "-vf", "idet,cropdetect=limit=24:round=2:reset=0",
+    # -reinit_filter 0: a change of the colour description must not restart the counts and the crop detection
+    _, err = _run(["-reinit_filter", "0", "-f", "mpeg", "-i", "pipe:0", "-map", "0:v:0", "-vf", "idet,cropdetect=limit=24:round=2:reset=0",
                    "-fps_mode", "passthrough", "-f", "null", "-"], pieces)
     m = re.findall(r"Multi frame detection:\s*TFF:\s*(\d+)\s*BFF:\s*(\d+)\s*Progressive:\s*(\d+)\s*Undetermined:\s*(\d+)", err)
     r = re.findall(r"Repeated Fields:\s*Neither:\s*(\d+)\s*Top:\s*(\d+)\s*Bottom:\s*(\d+)", err)

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 import dvdsynth
 from dvdreamcast import model
+from dvdreamcast.dvd import probe
 from dvdreamcast.dvd.spu import SpuEvent
 from dvdreamcast.media import Cancelled, MediaError, adpcm, audio, bitmap, encset, source, subs, tools, video
 
@@ -207,6 +208,30 @@ def test_hard_telecine_is_undone(tmp_path):
     err = [[abs(a[i] - b[j]).mean() for j in range(max(0, i - 3), min(n, i + 4))] for i in range(5, n - 5)]
     best = [int(np.argmin(e)) - 3 for e in err]
     assert max(best) - min(best) <= 1                                  # every film picture once, no duplicates or losses
+
+
+def test_colour_description_that_starts_late(tmp_path):
+    """Real DVDs: the first GOP has no colour description, the next ones do. The filters and their clock must not restart."""
+    def part(name, colour):
+        return dvdsynth.vob(tmp_path / name, ["-f", "lavfi", "-i", f"testsrc2=s=720x480:r=30000/1001{colour}", "-t", 1.001,
+                                              "-c:v", "mpeg2video", "-b:v", "3M", "-g", 12, "-bf", 2], 30 * 3003)
+    vobs = [part("a.vob", ""), part("b.vob", ",setparams=colorspace=smpte170m:color_primaries=smpte170m:color_trc=smpte170m")]
+    cells = dvdsynth.iso(tmp_path / "x.iso", vobs, [1001, 1001])
+    tl = source.scan(tmp_path / "x.iso", cells)
+    video.encode(tmp_path / "x.iso", tl, video.VideoSpec(320, 240, Fraction(30000, 1001), 60, 800, "4:3", []), "NTSC", tmp_path / "v.m1v")
+    assert video.decode_check([(tmp_path / "v.m1v").read_bytes()]) == (60, "")
+    i = probe.idet([b"".join(source.packs(tmp_path / "x.iso", tl, source.VIDEO))])
+    assert i.tff + i.bff + i.prog + i.undet == 60
+
+
+@pytest.mark.parametrize("filters", [[], ["bwdif=mode=send_frame:deint=all"]], ids=["plain", "deinterlaced"])
+def test_picture_size_changes_inside_a_title(tmp_path, filters):
+    vobs = [dvdsynth.vob(tmp_path / f"{w}.vob", ["-f", "lavfi", "-i", f"testsrc2=s={w}x{h}:r=25", "-t", 1, "-c:v", "mpeg2video", "-b:v", "3M",
+                                                 "-g", 12, "-bf", 2], 90000) for w, h in ((720, 576), (704, 576), (352, 288))]
+    cells = dvdsynth.iso(tmp_path / "x.iso", vobs, [1000] * 3)
+    tl = source.scan(tmp_path / "x.iso", cells)
+    video.encode(tmp_path / "x.iso", tl, video.VideoSpec(320, 240, Fraction(25), 75, 800, "4:3", filters), "PAL", tmp_path / "v.m1v")
+    assert video.decode_check([(tmp_path / "v.m1v").read_bytes()]) == (75, "")
 
 
 def test_field_choice():

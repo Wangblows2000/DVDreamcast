@@ -39,3 +39,11 @@
   8.3 names. The validator now checks both. The boot sector and the player program were right: the program in the GDI is byte for byte the
   one in the CDI before scrambling.
 - Not confirmed on a console yet.
+
+## 2026-12-27: version 1.0.2
+- User report: a build of a real DVD (13 titles, NTSC film) stopped with "Invalid pts (0) <= last (9)". Its first GOP has no colour
+  description, the following ones have. ffmpeg restarts the filters at such a change, the `fps` filter then counts from 0 again.
+  Reproduced with that DVD and both packaged ffmpeg versions (7.0.2 and 9.1). `-reinit_filter 0`, as the sound already had it.
+- The same restart stopped titles whose picture size changes (720 / 704 / 352), and made the analysis lose its interlacing counts and
+  crop detection. Deinterlacers need one size: `scale=iw:ih` in front of them, which passes unchanged pictures through bit by bit.
+- UDF 2.x images without ISO9660 whose folders are stored inside extended file entries were not recognised.

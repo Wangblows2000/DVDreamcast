@@ -168,9 +168,10 @@ class Image:
 
     def _udf_dir(self, part, icb):
         d = self.read(part + icb)
-        if struct.unpack_from("<H", d)[0] == 261 and struct.unpack_from("<H", d, 34)[0] & 7 == 3:
-            lea, lad = struct.unpack_from("<II", d, 168)
-            data = d[176 + lea:176 + lea + lad]
+        base = {261: 176, 266: 216}.get(struct.unpack_from("<H", d)[0])         # 266: extended file entry, UDF 2.x
+        if base and struct.unpack_from("<H", d, 34)[0] & 7 == 3:                 # a small folder is stored in its own entry
+            lea, lad = struct.unpack_from("<II", d, base - 8)
+            data = d[base + lea:base + lea + lad]
         else:
             data = b"".join(self.read(lba, (min(n, 1 << 20) + SECTOR - 1) // SECTOR)[:n]
                             for lba, n in self._udf_extents(part, icb))

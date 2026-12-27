@@ -314,7 +314,7 @@ def make_files(vts, vmgm=(), fp=None, tt=None, langs=("en",)):
 
 
 def make_iso(path, files, udf=False):
-    """Writes a minimal ISO9660 (or UDF only) image."""
+    """Writes a minimal ISO9660 (or UDF only) image. udf=2: the way of UDF 2.x, extended entries that hold the folders themselves."""
     order = sorted(files, key=lambda n: (n.split("_")[1:2] != ["TS.IFO"], n[:7], n))
     lba, pos = 320, {}
     for n in order:
@@ -331,13 +331,17 @@ def make_iso(path, files, udf=False):
         tag = lambda t: struct.pack("<H", t) + bytes(14)
         ad = lambda n, p: struct.pack("<II", n, p)
 
-        def fe(sec, extents, size, isdir):
-            b = bytearray(176)
-            b[:16] = tag(261)
+        def fe(sec, extents, size, isdir, inside=None):
+            n = 216 if udf == 2 else 176
+            b = bytearray(n)
+            b[:16] = tag(266 if udf == 2 else 261)
             b[16 + 11] = 4 if isdir else 5
             struct.pack_into("<Q", b, 56, size)
-            struct.pack_into("<II", b, 168, 0, 8 * len(extents))
-            put(P0 + sec, bytes(b) + b"".join(ad(*x) for x in extents))
+            body = b"".join(ad(*x) for x in extents)
+            if udf == 2 and inside:
+                b[34], body = 3, inside
+            struct.pack_into("<II", b, n - 8, 0, len(body))
+            put(P0 + sec, bytes(b) + body)
 
         def fid(nm, icb, flags):
             n = name(nm) if nm else b""
@@ -350,9 +354,9 @@ def make_iso(path, files, udf=False):
         put(259, tag(8))
         b = bytearray(512); b[:16] = tag(256); struct.pack_into("<II", b, 400, SEC, 1); put(P0, b)
         root = fid("", 1, 10) + fid("VIDEO_TS", 3, 2)
-        fe(1, [(len(root), 2)], len(root), True); put(P0 + 2, root)
+        fe(1, [(len(root), 2)], len(root), True, root); put(P0 + 2, root)
         vd = fid("", 1, 10) + b"".join(fid(n, 6 + i, 0) for i, n in enumerate(order))
-        fe(3, [(len(vd), 4)], len(vd), True); put(P0 + 4, vd)
+        fe(3, [(len(vd), 4)], len(vd), True, vd); put(P0 + 4, vd)
         for i, n in enumerate(order):
             fe(6 + i, [(len(files[n]), pos[n] - P0)], len(files[n]), False)
     else:
@@ -387,7 +391,7 @@ def disc(tmp, vts, vmgm=(), fp=None, tt=None, udf=False, langs=("en",), patch=No
 def test_builder_makes_a_readable_image(tmp_path):
     from dvdreamcast.dvd.iso import Image
     files = make_files([V([P([C()])])])
-    for udf in (False, True):
+    for udf in (False, True, 2):
         with Image(make_iso(tmp_path / f"{udf}.iso", files, udf)) as im:
             assert im.filesystem == ("UDF" if udf else "ISO9660")
             for n, b in files.items():

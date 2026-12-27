@@ -45,7 +45,9 @@ def filter_chain(spec: VideoSpec, std: str, hold: float = 1) -> str:
     fps = f"{spec.fps.numerator}/{spec.fps.denominator}"
     # encode() takes source.BASE off with -itsoffset. Not with setpts: in ffmpeg 7.0 that filter forgets the frame rate,
     # and decimate (film with fixed 3:2 pulldown) then refuses to work.
-    return ",".join([*spec.filters,
+    # a title may change its picture size (720 / 704 / 352): deinterlacers need one size, scale keeps the first and passes the
+    # pictures that have it through untouched
+    return ",".join([*(["scale=iw:ih", *spec.filters] if spec.filters else []),
                      # constant rate from exactly 0: only real gaps in the source are filled; a held last picture is
                      # repeated, but no more than the DVD states (or 1 s), so that a damaged source is still noticed
                      f"fps={fps}:start_time=0:round=near",
@@ -75,7 +77,9 @@ def encode(iso, tl: source.Timeline, spec: VideoSpec, std: str, out: Path, progr
         rep = (lambda f, n=n: progress((f / spec.frames + (n - start_pass)) / (3 - start_pass), n)) if progress else None
         target = ["-f", "null", "-"] if n == 1 else ["-f", "mpeg1video", out]
         def run(passes):
-            return tools.run(["-copyts", "-itsoffset", -(source.BASE // 90000), "-f", "mpeg", "-i", "pipe:0", "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf,
+            # -reinit_filter 0: many DVDs name their colour space only from the second GOP on. ffmpeg would restart the filters
+            # there, the clock of the fps filter would begin at 0 again and the encoder stop with "Invalid pts"
+            return tools.run(["-copyts", "-itsoffset", -(source.BASE // 90000), "-reinit_filter", 0, "-f", "mpeg", "-i", "pipe:0", "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", vf,
                        "-frames:v", spec.frames, *codec_args(spec.kbps, spec.fps, spec.aspect, spec.keyframes), *(BEST if n == 2 else []),
                        *passes, *target], feed=source.packs(iso, tl, source.VIDEO), progress=rep, cancel=cancel, frames=True)
         try:
