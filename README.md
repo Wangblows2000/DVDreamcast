@@ -5,8 +5,6 @@ The disc starts by itself and works like a simple DVD player: menus, chapters, a
 
 The computer does the conversion. The Dreamcast only plays the result.
 
-**On a real Dreamcast, CDI discs work. GDI discs made with version 1.0.0 did not start; the fix in 1.0.1 has only been tested in an emulator.**
-
 Copy-protected DVDs are not supported. The program does not remove copy protection, and the packages contain no tool that does.
 
 ## Screenshots
